@@ -69,7 +69,8 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
 
 ### 💾 Smart Caching
 
-- Each AO3 account has its own local cache. Journey reuses unchanged creator works and earlier history on subsequent scans.
+- Each AO3 account has its own local cache. When you reopen Journey, you can browse or export your last completed report while it checks for updates. The header shows progress and the time of the last successful update. Keep the AO3 tab open until the update finishes.
+- Journey reuses unchanged creator works and skips the inbox when you have no published works. For reading history and inbox activity, it can reuse older entries after eight consecutive matches with the saved list. If the page count drops or IDs are unreliable, it keeps scanning. The inbox limit remains 100 pages.
 - Journey saves each completed page and creator work automatically. After an interruption, open Journey in the same browser and AO3 account and choose **OK** to resume. **Cancel** starts a new scan.
 - Use **Refresh** to rescan all years, including older entries you edited or deleted. The new results replace the previous cache after the scan finishes.
 
@@ -128,11 +129,11 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
    - The script needs to access your reading history which may include adult-rated works
    - Click **"Yes, Continue"** to proceed
 
-4. **Wait for Scanning**
+4. **Check scan progress**
    - First scan may take a few minutes depending on your history size
    - Progress is shown in real-time
    - If interrupted, you can resume from where you left off!
-   - Subsequent scans are much faster due to caching
+   - On later visits, browse the saved report while Journey updates it in the background
 
 5. **Explore Your Journey**
    - Swipe between Reader and Creator reports

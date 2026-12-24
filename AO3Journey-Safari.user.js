@@ -18,6 +18,7 @@
     // ==================== CONFIGURATION ====================
     const CONFIG = {
         REQUEST_DELAY: 1300, // Delay between requests (ms) to respect AO3's servers
+        OVERLAP_COUNT: 8, // Consecutive matching entries before reusing older activity
         MAX_INBOX_PAGES: 100, // Maximum inbox pages to scan
         DEBUG_MODE: false, // Set to true to see detailed logs in console
     };
@@ -455,11 +456,13 @@
     }
     
     // ==================== STATE ====================
+    let lastRequest = 0;
     let isScanning = false; 
     let yearlyStats = {};
     let allWorksDebug = []; // Store all works with their parsed dates for debugging
     let hasConfirmedAnnualReport = false; // Track if user has already seen confirmation
     let completedUser = null;
+    let displayedAt = null;
 
     // Tags to exclude from "other tags" (these are archive warnings, not tropes)
     const ARCHIVE_WARNINGS = [
@@ -581,6 +584,16 @@
             display: none;
         }
         
+        #journey-sync, #journey-sync-step {
+            color: #555;
+            font-size: 12px;
+            line-height: 1.45;
+            overflow-wrap: anywhere;
+        }
+        #journey-sync-step:not(:empty)::before {
+            content: ' · ';
+        }
+
         #journey-header-buttons {
             display: flex;
             justify-content: flex-end;
@@ -2308,9 +2321,9 @@
         });
     }
 
-    function readState(db, key, store = 'state') {
+    function readState(db, key) {
         return new Promise((resolve, reject) => {
-            const request = db.transaction(store).objectStore(store).get(key);
+            const request = db.transaction('state').objectStore('state').get(key);
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => reject(request.error);
         });
@@ -2343,8 +2356,69 @@
         });
     }
 
-    async function runScan(db, username, forceFullScan) {
-        let revision = (await readState(db, 'revision')) || 0;
+    // Fetch saved responses in bounded batches. Older checkpoints use the
+    // same [section, page or work ID] keys, so they can resume here too.
+    async function loadCheckpoints(db) {
+        const saved = new Map();
+        const batchSize = 64;
+        let range;
+        while (true) {
+            const batch = await new Promise((resolve, reject) => {
+                const tx = db.transaction('pages');
+                const pages = tx.objectStore('pages');
+                const keys = pages.getAllKeys(range, batchSize);
+                const values = pages.getAll(range, batchSize);
+                tx.oncomplete = () => resolve({ keys: keys.result, values: values.result });
+                tx.onabort = () => reject(tx.error);
+            });
+            batch.keys.forEach((key, index) => saved.set(JSON.stringify(key), batch.values[index]));
+            if (batch.keys.length < batchSize) return saved;
+            range = IDBKeyRange.lowerBound(batch.keys[batch.keys.length - 1], true);
+        }
+    }
+
+    // Both feeds are newest first. Only reuse the tail after accounting for
+    // the entire cached prefix and matching consecutive unchanged records.
+    function feedMerger(previous) {
+        const items = new Map();
+        const old = previous?.values();
+        let next = old?.next().value;
+        let matches = 0;
+        let reliable = !!previous;
+
+        function add(item) {
+            if (items.has(item.id)) return;
+            items.set(item.id, item);
+            if (!next) return;
+            if (String(item.id).startsWith('missing-')) reliable = false;
+            const same = item.id === next.id && item.year === next.year &&
+                item.visits === next.visits && item.commenterName === next.commenterName;
+            matches = same ? matches + 1 : 0;
+
+            // A revisit moves an existing work up the list. Consume its old
+            // position only when all records before it have been accounted for.
+            while (next && items.has(next.id)) next = old.next().value;
+        }
+
+        function reuseTail() {
+            if (!reliable || !next || matches < CONFIG.OVERLAP_COUNT) return false;
+            // Position-derived IDs may change whenever entries shift pages.
+            for (const id of previous.keys()) {
+                if (String(id).startsWith('missing-')) {
+                    reliable = false;
+                    return false;
+                }
+            }
+            for (const [id, item] of previous) {
+                if (!items.has(id)) items.set(id, item);
+            }
+            return true;
+        }
+
+        return { items, add, reuseTail };
+    }
+
+    async function runScan(db, username, forceFullScan, savedCache, revision) {
         const previous = await readState(db, 'progress');
         let progress;
         if (!forceFullScan && previous) {
@@ -2356,7 +2430,8 @@
         }
 
         const refresh = forceFullScan || progress?.fromYear === null;
-        const cache = refresh ? null : await readState(db, 'cache');
+        const cache = refresh ? null : savedCache;
+        const savedPages = progress ? await loadCheckpoints(db) : new Map();
         if (!progress) {
             progress = {
                 year: new Date().getFullYear(),
@@ -2377,11 +2452,17 @@
             throw new Error('Missing base cache. Choose a new scan when reopening Journey.');
         }
 
-        let lastRequest = 0;
         async function checkpoint(key, label, percent, url, parse) {
-            const saved = await readState(db, key, 'pages');
-            if (saved !== undefined) return saved;
+            const token = JSON.stringify(key);
+            if (savedPages.has(token)) {
+                const saved = savedPages.get(token);
+                savedPages.delete(token);
+                return saved;
+            }
 
+            if (completedUser) {
+                document.getElementById('journey-sync-step').textContent = label;
+            }
             updateProgress(label, '自动保存进度 · Progress saves automatically', percent);
             const wait = CONFIG.REQUEST_DELAY - (Date.now() - lastRequest);
             if (wait > 0) await sleep(wait);
@@ -2404,7 +2485,8 @@
         }
 
         const profile = location.origin + '/users/' + encodeURIComponent(username);
-        async function scanPages(section, start, end, parse, consume) {
+        const pageCounts = {};
+        async function scanPages(section, start, end, parse, consume, reuseTail) {
             let total = 1;
             for (let page = 1; page <= total; page++) {
                 const result = await checkpoint(
@@ -2413,15 +2495,17 @@
                     profile + '/' + section + '?page=' + page,
                     doc => ({ total: getTotalPages(doc), items: parse(doc, page) })
                 );
-                total = Math.max(total, result.total);
-                if (section === 'inbox') total = Math.min(total, CONFIG.MAX_INBOX_PAGES);
+                total = Math.max(total, result.total, pageCounts[section] || 0);
+                pageCounts[section] = total;
+                const capped = section === 'inbox' && total > CONFIG.MAX_INBOX_PAGES;
+                if (capped) total = CONFIG.MAX_INBOX_PAGES;
                 for (const item of result.items) consume(item);
-                if (section !== 'works' && page < total && fromYear !== null &&
-                    result.items.some(item => item.year < fromYear)) {
-                    return true;
-                }
+
+                // A smaller list can indicate deletions. Rebuild it instead of
+                // merging stale rows. Also respect the inbox's page limit.
+                const previousTotal = cache?.pageCounts?.[section];
+                if (page < total && !capped && previousTotal && total >= previousTotal && reuseTail?.()) break;
             }
-            return false;
         }
 
         const listings = new Map();
@@ -2441,44 +2525,28 @@
             works.set(id, { ...work, signature });
         }
 
-        const comments = new Map();
-        const readings = new Map();
-        // Lists are newest first. An overlapping page must not multiply visits
-        // or replace a more recent visit with an older copy of the same work.
-        const partialInbox = await scanPages('inbox', 20, 45, (doc, page) => readComments(doc, username, page), item => {
-            if (!comments.has(item.id)) comments.set(item.id, item);
-        });
-        const partialHistory = await scanPages('readings', 45, 98, readHistory, item => {
-            if (!readings.has(item.id)) readings.set(item.id, item);
-        });
-
-        // Only carry forward historical records outside the refreshed range.
-        // A work revisited this year supersedes its previous last-visit year.
-        if (partialInbox) {
-            for (const [id, item] of cache.comments) {
-                if (item.year < fromYear && !comments.has(id)) comments.set(id, item);
-            }
+        const inbox = feedMerger(cache?.comments);
+        if (works.size) {
+            await scanPages('inbox', 20, 45, (doc, page) => readComments(doc, username, page),
+                inbox.add, inbox.reuseTail);
         }
-        if (partialHistory) {
-            for (const [id, item] of cache.readings) {
-                if (item.year < fromYear && !readings.has(id)) readings.set(id, item);
-            }
-        }
+        const history = feedMerger(cache?.readings);
+        await scanPages('readings', 45, 98, readHistory, history.add, history.reuseTail);
 
-        updateProgress('Building your journey...', 'Almost done!', 99);
-        yearlyStats = {};
-        for (const work of works.values()) addCreatorWork(work);
-        for (const { year, commenterName } of comments.values()) {
-            initYear(year);
-            addToCounter(yearlyStats[year].creator.commenters, commenterName);
-        }
-        for (const reading of readings.values()) addReading(reading);
-
+        const snapshot = {
+            year: progress.year,
+            savedAt: Date.now(),
+            pageCounts,
+            works,
+            comments: inbox.items,
+            readings: history.items
+        };
         await commitScan(db, revision, (state, pages) => {
-            state.put({ year: progress.year, works, comments, readings }, 'cache');
+            state.put(snapshot, 'cache');
             state.delete('progress');
             pages.clear();
         });
+        return snapshot;
     }
 
     function readListings(doc) {
@@ -2781,19 +2849,76 @@
 
     // ==================== MAIN SCAN ====================
 
+    function displaySnapshot(snapshot, username) {
+        const wrapper = document.getElementById('journey-wrapper');
+        const overlay = document.getElementById('journey-overlay');
+        const selected = wrapper.querySelector('.year-tab.active')?.dataset.year;
+        const page = wrapper.querySelector('.page-dot.active')?.dataset.page;
+        const scrollTop = overlay.scrollTop;
+
+        yearlyStats = {};
+        allWorksDebug = [];
+        for (const work of snapshot.works.values()) addCreatorWork(work);
+        if (snapshot.works.size) {
+            for (const { year, commenterName } of snapshot.comments.values()) {
+                initYear(year);
+                addToCounter(yearlyStats[year].creator.commenters, commenterName);
+            }
+        }
+        for (const reading of snapshot.readings.values()) addReading(reading);
+
+        if (CONFIG.DEBUG_MODE) {
+            window.ao3JourneyData = yearlyStats;
+            window.ao3WorksDebug = allWorksDebug;
+        }
+        document.getElementById('journey-header').classList.remove('hidden');
+        document.getElementById('annual-report-banner').textContent = '';
+        wrapper.classList.remove('annual-report-active');
+        renderResults();
+        completedUser = username;
+        displayedAt = snapshot.savedAt;
+
+        // Retain the reader's place when the background update finishes.
+        if (selected && yearlyStats[selected]) {
+            wrapper.querySelector('.year-tab[data-year="' + selected + '"]')?.click();
+        } else if (yearlyStats['2025'] && hasConfirmedAnnualReport) {
+            document.getElementById('confirm-yes-btn')?.click();
+            if (page) wrapper.querySelector('.page-dot[data-page="' + page + '"]')?.click();
+        }
+        overlay.scrollTop = scrollTop;
+    }
+
+    function savedTime(snapshot) {
+        return snapshot.savedAt ? new Date(snapshot.savedAt).toLocaleString() : '';
+    }
+
     async function startScan(forceFullScan = false) {
         if (isScanning) return;
         isScanning = true;
-        completedUser = null;
-        allWorksDebug = [];
+        const refreshBtn = document.getElementById('refresh-journey');
+        const exportBtn = document.getElementById('export-journey');
+        const status = document.getElementById('journey-sync');
+        const step = document.getElementById('journey-sync-step');
+        step.textContent = '';
+        refreshBtn.disabled = true;
         let db;
         try {
             const username = getLoggedInUsername();
-            document.getElementById('journey-header').classList.remove('hidden');
-            document.getElementById('journey-wrapper').classList.remove('year-selected');
-            document.getElementById('year-tabs').textContent = '';
-            document.getElementById('annual-report-banner').textContent = '';
-            document.getElementById('year-content').textContent = '';
+            if (!username || completedUser !== username) {
+                completedUser = null;
+                hasConfirmedAnnualReport = false;
+                status.textContent = '';
+                document.getElementById('journey-header').classList.remove('hidden');
+                document.getElementById('journey-wrapper').classList.remove('year-selected', 'annual-report-active');
+                document.getElementById('year-tabs').textContent = '';
+                document.getElementById('annual-report-banner').textContent = '';
+                document.getElementById('year-content').textContent = '';
+                document.getElementById('results-view').style.display = 'none';
+                document.getElementById('progress-view').style.display = 'block';
+                exportBtn.classList.remove('visible');
+                refreshBtn.classList.remove('visible');
+                document.getElementById('journey-title').textContent = 'AO3 Journey';
+            }
             if (!username) {
                 updateProgress('Please log in to AO3 first', 'Sign in and reopen Journey.', 0);
                 return;
@@ -2801,21 +2926,37 @@
             document.getElementById('journey-title').textContent = 'AO3 Journey for ' + username;
             updateProgress('Preparing scan...', 'Checking saved progress', 0);
             db = await openScanDatabase(username);
-            await runScan(db, username, forceFullScan);
-            if (CONFIG.DEBUG_MODE) {
-                window.ao3JourneyData = yearlyStats;
-                window.ao3WorksDebug = allWorksDebug;
+            const revision = (await readState(db, 'revision')) || 0;
+            const cache = await readState(db, 'cache');
+            if (cache && (!completedUser || cache.savedAt !== displayedAt)) {
+                while (exportBtn.disabled) await sleep(100);
+                displaySnapshot(cache, username);
             }
-            renderResults();
-            completedUser = username;
+            if (completedUser) {
+                const timestamp = cache && savedTime(cache);
+                status.textContent = timestamp ? '后台更新中 · 上次保存 ' + timestamp : '正在后台更新报告…';
+            }
+
+            const snapshot = await runScan(db, username, forceFullScan, cache, revision);
+            // Avoid replacing the report while html2canvas is cloning it.
+            while (exportBtn.disabled) await sleep(100);
+            if (getLoggedInUsername() !== username) throw new Error('AO3 account changed. Reopen Journey.');
+            displaySnapshot(snapshot, username);
+            status.textContent = '已更新 · ' + savedTime(snapshot);
         } catch (error) {
             console.error('[AO3 Journey] Scan paused:', error);
             const detail = error.name === 'QuotaExceededError'
                 ? 'Browser storage is full. Free space before retrying.'
                 : error.message;
-            updateProgress('扫描已暂停，请关闭并重新打开报告重试 · Close and reopen Journey to retry', detail);
+            if (completedUser) {
+                status.textContent = '正在显示已保存的报告 · 更新已暂停，重新打开即可重试。' + detail;
+            } else {
+                updateProgress('扫描已暂停，请关闭并重新打开报告重试 · Close and reopen Journey to retry', detail);
+            }
         } finally {
+            step.textContent = '';
             db?.close();
+            refreshBtn.disabled = false;
             isScanning = false;
         }
     }
@@ -3135,7 +3276,7 @@
     /**
      * Initialize carousel swipe functionality
      */
-    function initCarouselSwipe() {
+    function initCarouselSwipe(shouldFocus = true) {
         const carousel = document.querySelector('.report-carousel');
         const container = document.querySelector('.annual-report-container');
         if (!carousel || carousel.dataset.bound) return;
@@ -3275,7 +3416,7 @@
                 }
             });
             // Focus container for keyboard navigation
-            container.focus();
+            if (shouldFocus) container.focus();
         }
     }
 
@@ -3583,7 +3724,7 @@
         }
         
         if (yesBtn) {
-            yesBtn.addEventListener('click', () => {
+            yesBtn.addEventListener('click', event => {
                 // Mark as confirmed so it won't show again
                 hasConfirmedAnnualReport = true;
                 
@@ -3608,7 +3749,7 @@
                 journeyWrapper?.classList.add('annual-report-active');
                 
                 // Initialize carousel swipe
-                initCarouselSwipe();
+                initCarouselSwipe(event.isTrusted);
             });
         }
         
@@ -3619,20 +3760,6 @@
                 if (overlay) {
                     overlay.style.display = 'none';
                 }
-                
-                // Reset UI state completely but preserve yearlyStats data
-                const confirmView = document.querySelector('.report-confirm-view');
-                if (confirmView) {
-                    confirmView.classList.remove('active');
-                    confirmView.style.display = 'none';
-                }
-                
-                // Reset header and wrapper visibility
-                header?.classList.remove('hidden');
-                journeyWrapper?.classList.remove('annual-report-active');
-                
-                // Data is preserved in yearlyStats and cache - user can reopen anytime
-                debugLog('User clicked "No, Go Back" - overlay closed, data preserved');
             });
         }
     }
@@ -3673,6 +3800,7 @@
                         <button id="export-journey">📷 Export</button>
                         <button id="close-journey">✕ Close</button>
                     </div>
+                    <div><span id="journey-sync" role="status"></span><span id="journey-sync-step"></span></div>
                     <div id="annual-report-banner"></div>
                     <div id="year-tabs"></div>
                 </div>
@@ -3708,80 +3836,7 @@
             debugLog('FAB clicked, showing overlay...');
             overlay.style.display = 'flex';
             
-            // Step 1: Check if data is available
-            if (isScanning) return;
-            const hasData = completedUser && completedUser === getLoggedInUsername();
-            if (hasData && !yearlyStats['2025']) return;
-            
-            if (!hasData) {
-                // Step 3: No data - start scanning
-                debugLog('Starting new scan...');
-                const progressView = document.getElementById('progress-view');
-                const resultsView = document.getElementById('results-view');
-                
-                if (progressView) progressView.style.display = 'flex';
-                if (resultsView) resultsView.style.display = 'none';
-                
-                // Hide refresh and export buttons during loading
-                document.getElementById('export-journey')?.classList.remove('visible');
-                document.getElementById('refresh-journey')?.classList.remove('visible');
-                
-                updateProgress('正在启动...', 'Starting...', 0);
-                
-                // Use setTimeout to ensure UI updates before async work
-                setTimeout(() => {
-                    startScan().catch(err => {
-                        debugLog('❌ startScan error:', err);
-                        updateProgress('扫描出错', err.message);
-                    });
-                }, 100);
-            } else {
-                document.getElementById('journey-wrapper').classList.remove('year-selected');
-                // Step 2: Data available - check confirmation status
-                const header = document.getElementById('journey-header');
-                const journeyWrapper = document.getElementById('journey-wrapper');
-                
-                // Hide all views first (clean slate)
-                document.querySelectorAll('.year-view').forEach(v => {
-                    v.classList.remove('active');
-                    v.style.display = 'none';
-                });
-                document.querySelectorAll('.annual-report-view').forEach(v => {
-                    v.classList.remove('active');
-                    v.style.display = 'none';
-                });
-                const confirmView = document.querySelector('.report-confirm-view');
-                if (confirmView) {
-                    confirmView.classList.remove('active');
-                    confirmView.style.display = 'none';
-                }
-                
-                if (hasConfirmedAnnualReport) {
-                    // Step 2a: Already confirmed - show annual report directly
-                    debugLog('User already confirmed, showing annual report...');
-                    header?.classList.remove('hidden');
-                    journeyWrapper?.classList.add('annual-report-active');
-                    const annualReportView = document.querySelector('.annual-report-view');
-                    if (annualReportView) {
-                        annualReportView.classList.add('active');
-                        annualReportView.style.display = 'block';
-                    }
-                    document.querySelectorAll('.year-tab').forEach(t => t.classList.remove('active'));
-                    document.querySelector('.annual-report-tab')?.classList.add('active');
-                    initCarouselSwipe();
-                } else {
-                    // Step 2b: Not confirmed - show confirmation page
-                    debugLog('Showing confirmation page (user has not confirmed yet)...');
-                    header?.classList.add('hidden');
-                    journeyWrapper?.classList.add('annual-report-active');
-                    if (confirmView) {
-                        confirmView.classList.add('active');
-                        confirmView.style.display = 'block';
-                    }
-                    document.querySelectorAll('.year-tab').forEach(t => t.classList.remove('active'));
-                    document.querySelector('.annual-report-tab')?.classList.add('active');
-                }
-            }
+            startScan();
         };
         fab.addEventListener('click', handleFabClick);
         fab.addEventListener('touchend', handleFabClick);
@@ -3812,20 +3867,6 @@
             );
             
             if (confirmRefresh) {
-                debugLog('🔄 User requested full refresh');
-                exportBtn.classList.remove('visible');
-                
-                // Reset UI to progress view
-                const progressView = document.getElementById('progress-view');
-                const resultsView = document.getElementById('results-view');
-                
-                if (progressView) progressView.style.display = 'flex';
-                if (resultsView) resultsView.style.display = 'none';
-                
-                // Hide the refresh button during scan
-                refreshBtn.classList.remove('visible');
-                
-                // Start fresh scan
                 await startScan(true);
             }
         };
