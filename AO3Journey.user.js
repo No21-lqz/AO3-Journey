@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    http://tampermonkey.net/
-// @version      1.0.0
+// @version      1.0.1
 // @author       No21_lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -18,10 +18,6 @@
         REQUEST_DELAY: 1300, // Delay between requests (ms) to respect AO3's servers
         MAX_INBOX_PAGES: 100, // Maximum inbox pages to scan
         DEBUG_MODE: false, // Set to true to see detailed logs in console
-        CACHE_KEY: 'ao3_journey_cache', // localStorage key for cached data
-        CACHE_VERSION: 2, // Increment this to invalidate old caches (v2: added topWork tracking)
-        PROGRESS_KEY: 'ao3_journey_progress', // localStorage key for scan progress
-        SAVE_INTERVAL: 5, // Save progress every N pages
     };
     
     // Debug logging helper
@@ -36,9 +32,9 @@
     let yearlyStats = {};
     let allWorksDebug = []; // Store all works with their parsed dates for debugging
     let hasConfirmedAnnualReport = false; // Track if user has already seen confirmation
-    let isIncrementalScan = false; // Track if this is a partial scan (using cache)
-    let cachedYears = []; // Years loaded from cache
-    
+    let completedUser = null;
+    let carouselListeners = null;
+
     // Tags to exclude from "other tags" (these are archive warnings, not tropes)
     const ARCHIVE_WARNINGS = [
         "Creator Chose Not To Use Archive Warnings",
@@ -311,7 +307,6 @@
         .year-view {
             display: none;
             animation: fadeIn 0.3s ease;
-            padding-bottom: 20px;
         }
         .year-view.active {
             display: block;
@@ -393,12 +388,6 @@
             padding-top: 15px;
             border-top: 1px solid #eee;
         }
-        .subsection-label:first-of-type {
-            margin-top: 0;
-            padding-top: 0;
-            border-top: none;
-        }
-        
         .list-item {
             display: flex;
             justify-content: space-between;
@@ -1262,6 +1251,90 @@
                 margin: 12px 0 8px 0 !important;
             }
         }
+
+        /* Keep the numbered tabs and their cards on the same inset. */
+        #journey-wrapper.year-selected #journey-header {
+            padding-bottom: 0;
+        }
+        #journey-wrapper.year-selected #year-tabs {
+            padding: 0 5px !important;
+        }
+        #journey-wrapper.year-selected #journey-content {
+            padding: 16px 20px 20px;
+        }
+        .year-view .section-card:last-child {
+            margin-bottom: 0 !important;
+        }
+        .year-view .stats-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            margin-bottom: 16px !important;
+        }
+        .year-view .stat-box, .year-view .section-title {
+            min-width: 0;
+            overflow-wrap: anywhere;
+        }
+        .year-view .stats-grid + .subsection-label {
+            border-top: 0;
+            padding-top: 0;
+            margin-top: 0 !important;
+        }
+        @media (max-width: 600px) {
+            #journey-wrapper.year-selected #year-tabs {
+                padding: 0 !important;
+            }
+            #journey-wrapper.year-selected #journey-header {
+                padding-left: 12px;
+                padding-right: 12px;
+            }
+            #journey-wrapper.year-selected #journey-content {
+                padding: 12px;
+            }
+            .year-view .stat-value {
+                font-size: clamp(16px, 5vw, 22px) !important;
+            }
+        }
+
+        /* html2canvas measures this fixed-width copy after reflow. */
+        .year-view.year-export {
+            display: block !important;
+            position: absolute;
+            top: 0;
+            left: 0;
+            box-sizing: border-box;
+            padding: 14px 14px 34px;
+            margin: 0;
+            animation: none;
+            background: #fff;
+        }
+        .year-export .section-card {
+            padding: 16px !important;
+            margin-bottom: 14px !important;
+            background: #fff;
+            box-shadow: none;
+        }
+        .year-export .section-card.creator { background: #fffafa; }
+        .year-export .section-card.reader { background: #f8fffd; }
+        .year-export .section-title {
+            font-size: 16px !important;
+            margin-bottom: 14px !important;
+        }
+        .year-export .stats-grid { gap: 10px !important; }
+        .year-export .stat-box { padding: 12px !important; }
+        .year-export .stat-label { font-size: 12px !important; }
+        .year-export .stat-value { font-size: 24px !important; }
+        .year-export .subsection-label {
+            margin: 14px 0 8px !important;
+            padding-top: 12px;
+            font-size: 13px !important;
+        }
+        .year-export .list-item {
+            padding: 8px 0 !important;
+            font-size: 13px !important;
+        }
+        .year-export .list-item-title {
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
     `;
 
     // ==================== UTILITIES ====================
@@ -1298,7 +1371,7 @@
             '#greeting a[href^="/users/"]',
             'a.user[href^="/users/"]',
             '.navigation a[href^="/users/"]',
-            'a[href*="/users/"][href*="/pseuds/"]'
+            '#header a[href*="/users/"][href*="/pseuds/"]'
         ];
         
         for (const selector of selectors) {
@@ -1348,7 +1421,7 @@
         const pagination = doc.querySelector('ol.pagination');
         if (!pagination) return 1;
 
-        const pageLinks = pagination.querySelectorAll('li a');
+        const pageLinks = pagination.querySelectorAll('li a, li .current');
         let maxPage = 1;
         
         pageLinks.forEach(link => {
@@ -1489,22 +1562,22 @@
                     kudos: 0,
                     comments: 0,
                     hits: 0,
-                    fandoms: {},
-                    relationships: {},
-                    tags: {},
+                    fandoms: Object.create(null),
+                    relationships: Object.create(null),
+                    tags: Object.create(null),
                     topWorks: [],
-                    commenters: {},
-                    kudosGivers: {} // Track who gave kudos
+                    commenters: Object.create(null),
+                    kudosGivers: Object.create(null)
                 },
                 reader: {
                     fics: 0,
                     words: 0,
                     matureClicks: 0,
-                    fandoms: {},
-                    relationships: {},
-                    tags: {},
-                    workVisits: {},
-                    authors: {} // Track authors: { authorName: { works: 0, visits: 0 } }
+                    fandoms: Object.create(null),
+                    relationships: Object.create(null),
+                    tags: Object.create(null),
+                    workVisits: Object.create(null),
+                    authors: Object.create(null)
                 }
             };
         }
@@ -1643,369 +1716,255 @@
         if (barEl && percent !== null) barEl.style.width = `${percent}%`;
     }
 
-    // ==================== LOCAL STORAGE CACHE ====================
-    
-    /**
-     * Get cache data from localStorage
-     * Returns null if no cache, cache is invalid, or belongs to different user
-     */
-    function loadCache(username) {
-        try {
-            const raw = localStorage.getItem(CONFIG.CACHE_KEY);
-            if (!raw) {
-                debugLog('No cache found in localStorage');
-                return null;
-            }
-            
-            const cache = JSON.parse(raw);
-            
-            // Validate cache structure and version
-            if (!cache || cache.version !== CONFIG.CACHE_VERSION) {
-                debugLog('Cache version mismatch, invalidating');
-                localStorage.removeItem(CONFIG.CACHE_KEY);
-                return null;
-            }
-            
-            // Check if cache belongs to same user
-            if (cache.username !== username) {
-                debugLog('Cache belongs to different user:', cache.username, 'vs', username);
-                localStorage.removeItem(CONFIG.CACHE_KEY);
-                return null;
-            }
-            
-            debugLog('Loaded cache for user:', username, '| Years:', Object.keys(cache.data || {}));
-            return cache;
-        } catch (e) {
-            console.warn('[AO3 Journey] Failed to load cache:', e);
-            localStorage.removeItem(CONFIG.CACHE_KEY);
-            return null;
-        }
-    }
-    
-    /**
-     * Save yearly stats to localStorage
-     */
-    function saveCache(username, stats) {
-        try {
-            const cache = {
-                version: CONFIG.CACHE_VERSION,
-                username: username,
-                savedAt: new Date().toISOString(),
-                currentYear: new Date().getFullYear(),
-                data: stats
+    // ==================== LOCAL CACHE AND CHECKPOINTS ====================
+
+    // The completed cache stays intact until every new page has been processed.
+    // Store each response separately so a long scan never rewrites its entire history.
+    function openScanDatabase(username) {
+        return new Promise((resolve, reject) => {
+            const request = indexedDB.open('ao3-journey-v1-' + username, 1);
+            request.onupgradeneeded = () => {
+                request.result.createObjectStore('state');
+                request.result.createObjectStore('pages');
             };
-            
-            const json = JSON.stringify(cache);
-            
-            // Check size before saving (localStorage limit is ~5MB)
-            const sizeKB = new Blob([json]).size / 1024;
-            debugLog('Cache size:', sizeKB.toFixed(2), 'KB');
-            
-            if (sizeKB > 4000) {
-                console.warn('[AO3 Journey] Cache too large, not saving');
-                return false;
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+    }
+
+    function readState(db, key, store = 'state') {
+        return new Promise((resolve, reject) => {
+            const request = db.transaction(store).objectStore(store).get(key);
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+    }
+
+    // Compare revisions inside the same transaction as the write. A stale tab
+    // must never replace a newer checkpoint or clear someone else's scan.
+    function commitScan(db, revision, write) {
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(['state', 'pages'], 'readwrite');
+            const state = tx.objectStore('state');
+            const check = state.get('revision');
+            let error;
+            check.onsuccess = () => {
+                if ((check.result || 0) !== revision) {
+                    error = new Error('Another tab updated this scan. Reopen Journey to continue.');
+                    tx.abort();
+                    return;
+                }
+                try {
+                    write(state, tx.objectStore('pages'));
+                    state.put(revision + 1, 'revision');
+                } catch (e) {
+                    error = e;
+                    tx.abort();
+                }
+            };
+            tx.oncomplete = () => resolve(revision + 1);
+            tx.onabort = () => reject(error || tx.error);
+        });
+    }
+
+    async function runScan(db, username, forceFullScan) {
+        let revision = (await readState(db, 'revision')) || 0;
+        const previous = await readState(db, 'progress');
+        let progress;
+        if (!forceFullScan && previous) {
+            const resume = confirm(
+                '发现未完成的扫描，点击“确定”继续，或“取消”重新扫描。\nResume your saved scan from ' + new Date(previous.savedAt).toLocaleString() +
+                '?\nLast saved: ' + previous.label + '\nOK to resume, Cancel to start a new scan.'
+            );
+            if (resume) progress = previous;
+        }
+
+        const refresh = forceFullScan || progress?.fromYear === null;
+        const cache = refresh ? null : await readState(db, 'cache');
+        if (!progress) {
+            progress = {
+                year: new Date().getFullYear(),
+                fromYear: cache?.year ?? null,
+                label: 'Starting scan',
+                savedAt: Date.now()
+            };
+            revision = await commitScan(db, revision, (state, pages) => {
+                pages.clear();
+                state.put(progress, 'progress');
+            });
+        }
+
+        // Always use the scope of the original scan, including a resumed manual
+        // refresh or a scan that crosses New Year's Day.
+        const fromYear = progress.fromYear;
+        if (fromYear !== null && cache?.year !== fromYear) {
+            throw new Error('Missing base cache. Choose a new scan when reopening Journey.');
+        }
+
+        let lastRequest = 0;
+        async function checkpoint(key, label, percent, url, parse) {
+            const saved = await readState(db, key, 'pages');
+            if (saved !== undefined) return saved;
+
+            updateProgress(label, '自动保存进度 · Progress saves automatically', percent);
+            const wait = CONFIG.REQUEST_DELAY - (Date.now() - lastRequest);
+            if (wait > 0) await sleep(wait);
+            lastRequest = Date.now();
+            const doc = await fetchPage(url);
+            const greeting = doc.querySelector('#greeting')?.textContent.match(/Hi,\s*([\w-]+)/i);
+            const loggedOut = !greeting && doc.querySelector('form#new_user');
+            if (loggedOut || (greeting && greeting[1] !== username) || !doc.querySelector('#main')) {
+                throw new Error('Check your AO3 login and try again.');
             }
-            
-            localStorage.setItem(CONFIG.CACHE_KEY, json);
-            debugLog('Cache saved successfully for user:', username);
-            return true;
-        } catch (e) {
-            console.warn('[AO3 Journey] Failed to save cache:', e);
+
+            const result = parse(doc);
+            progress.label = label;
+            progress.savedAt = Date.now();
+            revision = await commitScan(db, revision, (state, pages) => {
+                pages.put(result, key);
+                state.put(progress, 'progress');
+            });
+            return result;
+        }
+
+        const profile = location.origin + '/users/' + encodeURIComponent(username);
+        async function scanPages(section, start, end, parse, consume) {
+            let total = 1;
+            for (let page = 1; page <= total; page++) {
+                const result = await checkpoint(
+                    [section, page], 'Scanning ' + section + ' · page ' + page,
+                    start + (end - start) * (page - 1) / total,
+                    profile + '/' + section + '?page=' + page,
+                    doc => ({ total: getTotalPages(doc), items: parse(doc, page) })
+                );
+                total = Math.max(total, result.total);
+                if (section === 'inbox') total = Math.min(total, CONFIG.MAX_INBOX_PAGES);
+                for (const item of result.items) consume(item);
+                if (section !== 'works' && page < total && fromYear !== null &&
+                    result.items.some(item => item.year < fromYear)) {
+                    return true;
+                }
+            }
             return false;
         }
-    }
-    
-    /**
-     * Clear the cache
-     */
-    function clearCache() {
-        localStorage.removeItem(CONFIG.CACHE_KEY);
-        localStorage.removeItem(CONFIG.PROGRESS_KEY);
-        debugLog('Cache cleared');
-    }
-    
-    /**
-     * Save scan progress for recovery
-     * @param {string} username - The username
-     * @param {string} stage - 'works', 'inbox', or 'history'
-     * @param {number} pageNum - Current page number (or work index for works stage)
-     * @param {object} stats - Current yearlyStats data
-     * @param {object} extra - Extra data for works stage (workUrls array)
-     */
-    function saveProgress(username, stage, pageNum, stats, extra = null) {
-        try {
-            const progress = {
-                version: CONFIG.CACHE_VERSION,
-                username: username,
-                savedAt: new Date().toISOString(),
-                stage: stage, // 'works', 'inbox', 'history'
-                lastPage: pageNum,
-                data: stats,
-                extra: extra // For works stage: { workUrls: [...], workIndex: n }
-            };
-            localStorage.setItem(CONFIG.PROGRESS_KEY, JSON.stringify(progress));
-            debugLog(`Progress saved: ${stage} page/index ${pageNum}`);
-        } catch (e) {
-            console.warn('[AO3 Journey] Failed to save progress:', e);
-        }
-    }
-    
-    /**
-     * Load incomplete scan progress
-     */
-    function loadProgress(username) {
-        try {
-            const raw = localStorage.getItem(CONFIG.PROGRESS_KEY);
-            if (!raw) return null;
-            
-            const progress = JSON.parse(raw);
-            
-            // Validate
-            if (!progress || progress.version !== CONFIG.CACHE_VERSION) {
-                localStorage.removeItem(CONFIG.PROGRESS_KEY);
-                return null;
-            }
-            
-            if (progress.username !== username) {
-                localStorage.removeItem(CONFIG.PROGRESS_KEY);
-                return null;
-            }
-            
-            // Check if progress is recent (within 24 hours)
-            const savedTime = new Date(progress.savedAt).getTime();
-            const now = Date.now();
-            const hoursSinceSave = (now - savedTime) / (1000 * 60 * 60);
-            
-            if (hoursSinceSave > 24) {
-                debugLog('Progress too old, discarding');
-                localStorage.removeItem(CONFIG.PROGRESS_KEY);
-                return null;
-            }
-            
-            debugLog('Found incomplete scan:', progress.stage, 'page', progress.lastPage);
-            return progress;
-        } catch (e) {
-            localStorage.removeItem(CONFIG.PROGRESS_KEY);
-            return null;
-        }
-    }
-    
-    /**
-     * Clear progress (call when scan completes successfully)
-     */
-    function clearProgress() {
-        localStorage.removeItem(CONFIG.PROGRESS_KEY);
-        debugLog('Progress cleared');
-    }
-    
-    /**
-     * Get years that should be scanned (current year only if cache exists)
-     * Returns: { cachedYears: [], yearsToScan: [] }
-     */
-    function determineScanScope(username) {
-        const currentYear = new Date().getFullYear();
-        const cache = loadCache(username);
-        
-        if (!cache || !cache.data) {
-            // No cache - need full scan
-            return {
-                cachedYears: [],
-                yearsToScan: 'all',
-                cachedData: null
-            };
-        }
-        
-        const cachedYearsList = Object.keys(cache.data).map(y => parseInt(y, 10));
-        
-        // We have cache - only scan current year
-        debugLog('Cache found with years:', cachedYearsList);
-        debugLog('Will scan only current year:', currentYear);
-        
-        return {
-            cachedYears: cachedYearsList.filter(y => y !== currentYear),
-            yearsToScan: [currentYear],
-            cachedData: cache.data
-        };
-    }
 
-    // ==================== DATA FETCHERS ====================
+        const listings = new Map();
+        await scanPages('works', 1, 5, readListings, item => listings.set(item.id, item));
+        const works = new Map();
+        for (const { id, signature } of listings.values()) {
+            const old = cache?.works.get(id);
+            if (signature && old?.signature === signature) {
+                works.set(id, old);
+                continue;
+            }
+            const url = location.origin + '/works/' + id;
+            const work = await checkpoint(
+                ['work', id], 'Scanning work ' + (works.size + 1) + ' of ' + listings.size,
+                5 + 15 * works.size / listings.size, url, doc => readWork(doc, url)
+            );
+            works.set(id, { ...work, signature });
+        }
 
-    /**
-     * Fetch and process creator's works
-     * Now visits each individual work page to get accurate published dates
-     */
-    /**
-     * Fetch and process creator's works
-     * @param {string} username - The username to fetch works for
-     * @param {number|null} targetYear - If set, only process works updated in this year
-     */
-    async function fetchCreatorWorks(username, targetYear = null, resumeData = null) {
-        const baseUrl = `https://archiveofourown.org/users/${username}/works`;
-        
-        const yearLabel = targetYear ? ` (${targetYear} only)` : '';
-        
-        let workUrls = [];
-        let startIndex = 0;
-        
-        // Check if resuming from saved work URLs
-        if (resumeData && resumeData.workUrls && resumeData.workIndex !== undefined) {
-            workUrls = resumeData.workUrls;
-            startIndex = resumeData.workIndex + 1; // Start from next work
-            debugLog(`📚 Resuming works scan from index ${startIndex} of ${workUrls.length}`);
-            updateProgress('Resuming works scan...', `Starting from work ${startIndex + 1} of ${workUrls.length}${yearLabel}`, 5);
-        } else {
-            // Fresh scan - collect all work URLs
-            updateProgress('Finding your works...', `Fetching works list${yearLabel}`, 2);
-            
-            const firstPage = await fetchPage(`${baseUrl}?page=1`);
-            const totalPages = getTotalPages(firstPage);
-            
-            // Collect work URLs from first page, with year info if available
-            collectWorkUrlsWithDates(firstPage, workUrls, targetYear);
-            
-            // Collect from remaining pages
-            for (let page = 2; page <= totalPages; page++) {
-                await sleep(CONFIG.REQUEST_DELAY);
-                updateProgress('Finding your works...', `Scanning page ${page} of ${totalPages}${yearLabel}`, 2 + (page / totalPages) * 3);
-                const doc = await fetchPage(`${baseUrl}?page=${page}`);
-                collectWorkUrlsWithDates(doc, workUrls, targetYear);
-            }
-            
-            debugLog(`📚 Found ${workUrls.length} works to scan${yearLabel}`);
-            
-            // Save initial progress with work URLs
-            if (workUrls.length > 0) {
-                saveProgress(username, 'works', -1, yearlyStats, { workUrls: workUrls, workIndex: -1 });
+        const comments = new Map();
+        const readings = new Map();
+        // Lists are newest first. An overlapping page must not multiply visits
+        // or replace a more recent visit with an older copy of the same work.
+        const partialInbox = await scanPages('inbox', 20, 45, (doc, page) => readComments(doc, username, page), item => {
+            if (!comments.has(item.id)) comments.set(item.id, item);
+        });
+        const partialHistory = await scanPages('readings', 45, 98, readHistory, item => {
+            if (!readings.has(item.id)) readings.set(item.id, item);
+        });
+
+        // Only carry forward historical records outside the refreshed range.
+        // A work revisited this year supersedes its previous last-visit year.
+        if (partialInbox) {
+            for (const [id, item] of cache.comments) {
+                if (item.year < fromYear && !comments.has(id)) comments.set(id, item);
             }
         }
-        
-        // Now visit each work's individual page to get accurate dates
-        for (let i = startIndex; i < workUrls.length; i++) {
-            const workUrl = workUrls[i];
-            await sleep(CONFIG.REQUEST_DELAY);
-            
-            const progress = 5 + (i / workUrls.length) * 15;
-            updateProgress('Scanning your works...', `Work ${i + 1} of ${workUrls.length}${yearLabel}`, progress);
-            
-            try {
-                await processIndividualWork(workUrl, targetYear);
-            } catch (e) {
-                console.warn(`[AO3 Journey] Failed to process work: ${workUrl}`, e);
-            }
-            
-            // Save progress periodically (every SAVE_INTERVAL works)
-            if ((i + 1) % CONFIG.SAVE_INTERVAL === 0) {
-                saveProgress(username, 'works', i, yearlyStats, { workUrls: workUrls, workIndex: i });
+        if (partialHistory) {
+            for (const [id, item] of cache.readings) {
+                if (item.year < fromYear && !readings.has(id)) readings.set(id, item);
             }
         }
-        
-        // Mark works stage complete by saving progress for next stage
-        debugLog('✅ Works scan complete');
-    }
-    
-    /**
-     * Collect work URLs from a works listing page (legacy - no filtering)
-     */
-    function collectWorkUrls(doc, urlArray) {
-        const workItems = doc.querySelectorAll('li.work.blurb');
-        workItems.forEach(item => {
-            const link = item.querySelector('h4.heading a:first-child');
-            if (link && link.href) {
-                urlArray.push(link.href);
-            }
+
+        updateProgress('Building your journey...', 'Almost done!', 99);
+        yearlyStats = {};
+        for (const work of works.values()) addCreatorWork(work);
+        for (const { year, commenterName } of comments.values()) {
+            initYear(year);
+            addToCounter(yearlyStats[year].creator.commenters, commenterName);
+        }
+        for (const reading of readings.values()) addReading(reading);
+
+        await commitScan(db, revision, (state, pages) => {
+            state.put({ year: progress.year, works, comments, readings }, 'cache');
+            state.delete('progress');
+            pages.clear();
         });
     }
-    
-    /**
-     * Collect work URLs with date filtering for incremental scans
-     * @param {Document} doc - The page document
-     * @param {Array} urlArray - Array to push URLs to
-     * @param {number|null} targetYear - If set, only include works updated in this year
-     */
-    function collectWorkUrlsWithDates(doc, urlArray, targetYear = null) {
-        const workItems = doc.querySelectorAll('li.work.blurb');
-        workItems.forEach(item => {
-            const link = item.querySelector('h4.heading a:first-child');
-            if (!link || !link.href) return;
-            
-            // If no target year filter, include all
-            if (!targetYear) {
-                urlArray.push(link.href);
-                return;
-            }
-            
-            // Check the date on the work blurb
-            // AO3 shows the last updated date in the datetime element
-            const dateEl = item.querySelector('p.datetime');
-            const dateText = dateEl?.textContent?.trim() || '';
-            const workYear = extractYear(dateText);
-            
-            // Include work if it was updated in the target year
-            // We'll do more precise filtering in processIndividualWork
-            if (workYear && workYear >= targetYear) {
-                urlArray.push(link.href);
-                debugLog('   Including work (updated', workYear, '):', link.href);
-            }
-        });
+
+    function readListings(doc) {
+        const listings = [];
+        for (const item of doc.querySelectorAll('li.work.blurb')) {
+            const link = item.querySelector('h4.heading a[href*="/works/"]');
+            const id = link?.getAttribute('href').match(/\/works\/(\d+)/)?.[1];
+            if (!id) continue;
+            const date = item.querySelector('p.datetime')?.textContent.trim();
+            const stats = item.querySelector('dl.stats')?.textContent.trim();
+            const signature = date && stats ? JSON.stringify([
+                date, stats, link.textContent, item.querySelector('.tags')?.textContent,
+                item.querySelector('.fandoms')?.textContent
+            ]) : null;
+            listings.push({ id, signature });
+        }
+        return listings;
     }
-    
-    /**
-     * Process an individual work page to get accurate dates
-     */
-    /**
-     * Process an individual work page to get accurate dates
-     * @param {string} workUrl - URL of the work page
-     * @param {number|null} targetYear - If set, only record stats for this year
-     */
-    async function processIndividualWork(workUrl, targetYear = null) {
-        const doc = await fetchPage(workUrl);
-        
-        // Get the stats section
-        const statsSection = doc.querySelector('dl.work.meta.group, dl.stats');
-        
-        // Get published date - this is the ACTUAL published date
+
+    function readWork(doc, workUrl) {
+        // Read the original publication date from the work page.
         const publishedEl = doc.querySelector('dd.published');
         const pubDateStr = publishedEl?.textContent?.trim() || '';
-        
+
         // Get status/updated date
         const statusEl = doc.querySelector('dd.status');
         const statusDateStr = statusEl?.textContent?.trim() || pubDateStr;
-        
+
         // Extract years
         const pubYear = extractYear(pubDateStr);
         const statusYear = extractYear(statusDateStr) || pubYear;
-        
+
         if (!pubYear) {
-            debugLog('⚠️ Could not find published date for:', workUrl);
-            return;
+            throw new Error('Missing publication date for ' + workUrl + '. Check access and retry.');
         }
-        
+
         // Get work title
         const titleEl = doc.querySelector('h2.title');
         const title = titleEl?.textContent?.trim() || 'Unknown Work';
-        
+
         // Get stats from the stats section on the work page
         const wordsEl = doc.querySelector('dd.words');
         const kudosEl = doc.querySelector('dd.kudos');
         const commentsEl = doc.querySelector('dd.comments');
         const hitsEl = doc.querySelector('dd.hits');
-        
+
         const words = parseInt(wordsEl?.textContent?.replace(/,/g, '') || '0', 10);
         const kudos = parseInt(kudosEl?.textContent?.replace(/,/g, '') || '0', 10);
         const comments = parseInt(commentsEl?.textContent?.replace(/,/g, '') || '0', 10);
         const hits = parseInt(hitsEl?.textContent?.replace(/,/g, '') || '0', 10);
-        
+
         // Get tags from the work page (more reliable)
         const fandoms = Array.from(doc.querySelectorAll('dd.fandom a.tag')).map(a => a.textContent?.trim());
         const relationships = Array.from(doc.querySelectorAll('dd.relationship a.tag')).map(a => a.textContent?.trim());
         const freeformTags = Array.from(doc.querySelectorAll('dd.freeform a.tag'))
             .map(a => a.textContent?.trim())
             .filter(tag => !ARCHIVE_WARNINGS.includes(tag));
-        
+
         // BONUS: Get kudos givers for potential "loyal readers" data
         // AO3 has the kudos list in various places - try multiple selectors
         let kudosGivers = [];
-        
+
         // Try the #kudos paragraph (most common location at bottom of work page)
         const kudosP = doc.querySelector('#kudos');
         if (kudosP) {
@@ -2014,7 +1973,7 @@
                 .filter(name => name && name.length > 0);
             debugLog('   Kudos section found via #kudos, found', kudosGivers.length, 'givers');
         }
-        
+
         // Try p.kudos or span.kudos
         if (kudosGivers.length === 0) {
             const kudosAlt = doc.querySelector('p.kudos, span.kudos, div.kudos');
@@ -2025,7 +1984,7 @@
                 debugLog('   Kudos section found via .kudos class, found', kudosGivers.length, 'givers');
             }
         }
-        
+
         // Try looking for kudos section by finding "left kudos" text
         if (kudosGivers.length === 0) {
             const allPs = doc.querySelectorAll('p');
@@ -2039,40 +1998,28 @@
                 }
             }
         }
-        
-        // Debug: log what we found for the kudos section
-        if (kudosGivers.length === 0) {
-            debugLog('   ⚠️ No kudos givers found - checking if #kudos element exists:', !!doc.querySelector('#kudos'));
-            const kudosEl = doc.querySelector('#kudos');
-            if (kudosEl) {
-                debugLog('   #kudos element HTML preview:', kudosEl.innerHTML.substring(0, 200));
-            }
-        }
-        
-        // DEBUG: Log the dates being extracted
-        debugLog('📝 WORK:', title);
-        debugLog('   URL:', workUrl);
-        debugLog('   Published:', `"${pubDateStr}"`, '→ Year:', pubYear);
-        debugLog('   Updated:', `"${statusDateStr}"`, '→ Year:', statusYear);
-        debugLog('   Years span:', pubYear, 'to', statusYear);
-        debugLog('   Stats:', { words, kudos, comments, hits });
-        debugLog('   Kudos givers found:', kudosGivers.length, '/', kudos, '(tracked/total)');
-        if (kudosGivers.length > 0) {
-            debugLog('   Kudos from:', kudosGivers.join(', '));
-        } else if (kudos > 0) {
-            debugLog('   ⚠️ Work has', kudos, 'kudos but no givers were found in the page!');
-        }
-        
-        // Parse actual dates for proportional allocation
+
+        return {
+            title, workUrl, pubDateStr, statusDateStr, pubYear, statusYear,
+            words, kudos, comments, hits, fandoms, relationships, freeformTags,
+            kudosGivers: [...new Set(kudosGivers)]
+        };
+    }
+
+    function addCreatorWork(work) {
+        const {
+            title, workUrl, pubDateStr, statusDateStr, pubYear, statusYear,
+            words, kudos, comments, hits, fandoms, relationships, freeformTags, kudosGivers
+        } = work;
         const pubDate = parseAO3DateToDate(pubDateStr);
         const statusDate = parseAO3DateToDate(statusDateStr) || pubDate;
-        
+
         // Calculate days in each year for proportional allocation
         const daysPerYear = calculateDaysPerYear(pubDate, statusDate);
         const totalDays = Object.values(daysPerYear).reduce((sum, d) => sum + d, 0);
-        
+
         debugLog('   Days per year:', daysPerYear, '| Total:', totalDays, 'days');
-        
+
         // Only store debug info when debugging is enabled
         if (CONFIG.DEBUG_MODE) {
             allWorksDebug.push({
@@ -2092,538 +2039,210 @@
                 hits
             });
         }
-        
+
         // Allocate stats proportionally based on days in each year
         Object.entries(daysPerYear).forEach(([yearStr, days]) => {
             const year = parseInt(yearStr, 10);
-            
-            // Skip years we're not interested in (for incremental scans)
-            if (targetYear !== null && year !== targetYear) {
-                debugLog(`   → Year ${year}: SKIPPED (not target year ${targetYear})`);
-                return;
-            }
-            
+
             const proportion = days / totalDays;
-            
+
             initYear(year);
             const c = yearlyStats[year].creator;
-            
+
             // Allocate words proportionally by duration
             const allocatedWords = Math.round(words * proportion);
             const allocatedKudos = Math.round(kudos * proportion);
             const allocatedComments = Math.round(comments * proportion);
             const allocatedHits = Math.round(hits * proportion);
-            
+
             debugLog(`   → Year ${year}: ${days} days (${(proportion * 100).toFixed(1)}%) = ${allocatedWords} words`);
-            
+
             c.works++;
             c.words += allocatedWords;
             c.kudos += allocatedKudos;
             c.comments += allocatedComments;
             c.hits += allocatedHits;
-            
-                // Track top works (store full stats for sorting later)
-                c.topWorks.push({
-                    title,
-                    url: workUrl,
-                    kudos,
-                    comments,
-                    hits,
-                    score: kudos + comments * 2
-                });
-            
+
+            c.topWorks.push({
+                title, url: workUrl, kudos, comments, hits,
+                score: kudos + comments * 2
+            });
+
             // Allocate tag counts proportionally
             fandoms.forEach(f => addToCounter(c.fandoms, f, allocatedWords));
             relationships.forEach(r => addToCounter(c.relationships, r, allocatedWords));
             freeformTags.forEach(t => addToCounter(c.tags, t, 1));
-            
+
             // Track kudos givers for this year
-            // We attribute kudos givers to the year the work was most active
             // For simplicity, we add them to all years the work spans
             kudosGivers.forEach(giver => addToCounter(c.kudosGivers, giver, 1));
         });
     }
 
-    /**
-     * Fetch and process inbox comments for loyal readers
-     * @param {string} username - The username to fetch inbox for
-     * @param {number|null} targetYear - If set, only count comments from this year
-     */
-    async function fetchInboxComments(username, targetYear = null, startPage = 1) {
-        const baseUrl = `https://archiveofourown.org/users/${username}/inbox`;
-        
-        const yearLabel = targetYear ? ` (${targetYear} only)` : '';
-        const resumeLabel = startPage > 1 ? ` (resuming from page ${startPage})` : '';
-        updateProgress('Scanning your inbox...', `Fetching page ${startPage}${yearLabel}${resumeLabel}`, 25);
-        
-        try {
-            const firstPage = await fetchPage(`${baseUrl}?page=${startPage}`);
-            const totalPages = Math.min(getTotalPages(firstPage), CONFIG.MAX_INBOX_PAGES);
-            
-            let shouldStop = processInboxPage(firstPage, username, targetYear);
-            
-            // Save initial progress
-            if (startPage === 1) {
-                saveProgress(username, 'inbox', 1, yearlyStats);
-            }
-            
-            for (let page = startPage + 1; page <= totalPages; page++) {
-                // Early termination: stop scanning if we've hit entries older than target year
-                if (shouldStop && targetYear) {
-                    debugLog(`💬 Stopping inbox scan at page ${page} - found entries older than ${targetYear}`);
-                    break;
-                }
-                
-                await sleep(CONFIG.REQUEST_DELAY);
-                updateProgress('Scanning your inbox...', `Fetching page ${page} of ${totalPages}${yearLabel}`, 25 + (page / totalPages) * 15);
-                
-                const doc = await fetchPage(`${baseUrl}?page=${page}`);
-                shouldStop = processInboxPage(doc, username, targetYear);
-                
-                // Save progress periodically
-                if (page % CONFIG.SAVE_INTERVAL === 0) {
-                    saveProgress(username, 'inbox', page, yearlyStats);
-                }
-            }
-        } catch (e) {
-            console.warn('[AO3 Journey] Inbox scan failed:', e);
-        }
-    }
 
-    /**
-     * Process inbox page to extract commenter data
-     * @param {Document} doc - The page document
-     * @param {string} myUsername - Current user's username
-     * @param {number|null} targetYear - If set, only count comments from this year
-     * @returns {boolean} - True if we found entries older than targetYear (signal to stop scanning)
-     */
-    function processInboxPage(doc, myUsername, targetYear = null) {
-        let foundOlderEntry = false;
-        // Try multiple selectors for inbox items
+    function readComments(doc, myUsername, page) {
+        const comments = [];
         const commentItems = doc.querySelectorAll('li.comment, li[role="article"], #inbox li, .inbox li');
-        
+
         // If nothing found, try getting all list items in the main content area
         const items = commentItems.length > 0 ? commentItems : doc.querySelectorAll('#main li');
-        
+
         // Words that are definitely NOT usernames (UI elements, navigation, etc.)
         const BLOCKED_NAMES = [
             'Reply', 'Delete', 'Edit', 'Spam', 'Select', 'Mark Read', 'Mark Unread',
             'Delete From Inbox', 'Select All', 'Select None',
-            'Dashboard', 'Profile', 'Preferences', 'Skins', 'Works', 'Drafts', 
-            'Series', 'Bookmarks', 'Collections', 'Inbox', 'Statistics', 
+            'Dashboard', 'Profile', 'Preferences', 'Skins', 'Works', 'Drafts',
+            'Series', 'Bookmarks', 'Collections', 'Inbox', 'Statistics',
             'History', 'Subscriptions', 'Sign-ups', 'Assignments', 'Claims',
             'Previous', 'Next', 'Log In', 'Log Out', 'Sign Up',
             'Anonymous', 'Guest', // Also exclude anonymous
         ];
-        
-        items.forEach(item => {
+
+        items.forEach((item, index) => {
             // Get commenter name - be more specific: look for the FIRST user link in the heading
             // The heading format is: "Username on Chapter X of WorkTitle"
             const headingEl = item.querySelector('h4.heading');
             if (!headingEl) return;
-            
+
             // Get the first link that goes to /users/ in the heading (this should be the commenter)
             const authorLink = headingEl.querySelector('a[href*="/users/"]');
             if (!authorLink) return;
-            
+
             const commenterName = authorLink.textContent?.trim();
-            
+
             // Skip if no name or it's yourself
             if (!commenterName || commenterName === myUsername) return;
-            
+
             // Skip blocked names (UI elements, navigation, etc.)
-            if (BLOCKED_NAMES.some(blocked => 
+            if (BLOCKED_NAMES.some(blocked =>
                 commenterName.toLowerCase() === blocked.toLowerCase())) {
                 return;
             }
-            
+
             // Extra validation: real usernames shouldn't be very short common words
             if (commenterName.length < 2) return;
-            
+
             // Get date - AO3 inbox shows relative times like "5 days ago"
-            const timeText = item.textContent || '';
-            
+            const timeText = item.querySelector('.datetime')?.textContent || item.textContent || '';
+
             // Try to find relative time patterns anywhere in the item
             const relativeTimeMatch = timeText.match(/(\d+\s*(?:second|minute|hour|day|week|month|year)s?\s*ago|yesterday|today|a\s+(?:day|week|month|year)\s*ago|less than)/i);
-            
+
             let year = null;
-            
+
             if (relativeTimeMatch) {
                 year = parseRelativeTime(relativeTimeMatch[0]);
             } else {
                 year = extractYear(timeText);
             }
-            
+
             if (!year) {
                 year = new Date().getFullYear();
             }
-            
-            // Skip if not in target year (for incremental scans)
-            if (targetYear !== null && year !== targetYear) {
-                // If this entry is older than target year, mark for early termination
-                if (year < targetYear) {
-                    foundOlderEntry = true;
-                }
-                return;
-            }
-            
-            debugLog('💬 INBOX COMMENT:', commenterName, '| Year:', year);
-            
-            initYear(year);
-            addToCounter(yearlyStats[year].creator.commenters, commenterName, 1);
+
+            const href = item.querySelector('a[href*="/comments/"]')?.getAttribute('href');
+            const id = item.id || href?.match(/\/comments\/(\d+)/)?.[1] || 'missing-' + year + '-' + page + '-' + index;
+            comments.push({ id, year, commenterName });
         });
-        
-        return foundOlderEntry;
+        return comments;
     }
 
-    /**
-     * Fetch and process reading history
-     */
-    /**
-     * Fetch and process reading history
-     * @param {string} username - The username to fetch reading history for
-     * @param {number|null} targetYear - If set, only count readings from this year and stop when hitting older entries
-     */
-    async function fetchReadingHistory(username, targetYear = null, startPage = 1) {
-        const baseUrl = `https://archiveofourown.org/users/${username}/readings`;
-        
-        const yearLabel = targetYear ? ` (${targetYear} only)` : '';
-        const resumeLabel = startPage > 1 ? ` (resuming from page ${startPage})` : '';
-        updateProgress('Scanning reading history...', `Fetching page ${startPage}${yearLabel}${resumeLabel}`, 45);
-        
-        const firstPage = await fetchPage(`${baseUrl}?page=${startPage}`);
-        const totalPages = getTotalPages(firstPage);
-        
-        let shouldStop = processReadingsPage(firstPage, targetYear);
-        
-        // Save initial progress
-        if (startPage === 1) {
-            saveProgress(username, 'history', 1, yearlyStats);
-        }
-        
-        for (let page = startPage + 1; page <= totalPages; page++) {
-            // Early termination: stop scanning if we've hit entries older than target year
-            if (shouldStop && targetYear) {
-                debugLog(`📖 Stopping reading history scan at page ${page} - found entries older than ${targetYear}`);
-                updateProgress('Scanning reading history...', `Done! Stopped at page ${page-1} (older entries skipped)`, 95);
-                break;
-            }
-            
-            await sleep(CONFIG.REQUEST_DELAY);
-            updateProgress('Scanning reading history...', `Fetching page ${page} of ${totalPages}${yearLabel}`, 45 + (page / totalPages) * 50);
-            
-            const doc = await fetchPage(`${baseUrl}?page=${page}`);
-            shouldStop = processReadingsPage(doc, targetYear);
-            
-            // Save progress periodically
-            if (page % CONFIG.SAVE_INTERVAL === 0) {
-                saveProgress(username, 'history', page, yearlyStats);
-        }
-    }
-    }
-
-    /**
-     * Process reading history page
-     * @param {Document} doc - The page document
-     * @param {number|null} targetYear - If set, only count readings from this year
-     * @returns {boolean} - True if we found entries older than targetYear (signal to stop scanning)
-     */
-    function processReadingsPage(doc, targetYear = null) {
-        const items = doc.querySelectorAll('li.reading');
-        let foundOlderEntry = false;
-        
-        items.forEach(item => {
-            // Get the "Last visited" heading which contains the date
-            const viewedHeading = item.querySelector('h4.viewed.heading');
-            const viewedText = viewedHeading?.textContent || '';
-            
-            // Extract year from "Last visited: 25 Dec 2024"
-            const year = extractYear(viewedText);
+    function readHistory(doc, page) {
+        const readings = [];
+        doc.querySelectorAll('li.reading').forEach((item, index) => {
+            const viewed = item.querySelector('h4.viewed.heading')?.textContent || '';
+            const year = extractYear(viewed);
             if (!year) return;
-            
-            // Skip if not in target year (for incremental scans)
-            if (targetYear !== null && year !== targetYear) {
-                // If this entry is older than target year, mark for early termination
-                if (year < targetYear) {
-                    foundOlderEntry = true;
-                }
-                return;
-            }
-            
-            initYear(year);
-            const r = yearlyStats[year].reader;
-            
-            // Count this fic
-                    r.fics++;
-            
-            // Get visit count from "Visited 3 times"
-            const visitMatch = viewedText.match(/Visited\s+(\d+)\s+time/i);
-            const visits = visitMatch ? parseInt(visitMatch[1], 10) : 1;
-            
-            // Get word count
-            const words = parseInt(item.querySelector('dd.words')?.textContent?.replace(/,/g, '') || '0', 10);
-            r.words += words;
-            
-            // Check for Mature/Explicit rating (Yes, Continue clicks)
-            const ratingTag = item.querySelector('span.rating');
-            const ratingText = ratingTag?.textContent?.trim()?.toLowerCase() || '';
-            const isMatureOrExplicit = ratingText.includes('mature') || ratingText.includes('explicit') ||
-                                       item.textContent?.includes('Mature') || item.textContent?.includes('Explicit');
-            if (isMatureOrExplicit) {
-                r.matureClicks += visits;
-            }
-            
-            // Get work info for revisited tracking
-            const titleLink = item.querySelector('h4.heading a:first-child');
-            const title = titleLink?.textContent?.trim() || 'Unknown Work';
-            const workUrl = titleLink?.href || '#';
-            
-            if (!r.workVisits[title]) {
-                r.workVisits[title] = { visits: 0, url: workUrl };
-            }
-            r.workVisits[title].visits += visits;
-            
-            // Get author info - look for "by AuthorName" link
-            const authorLink = item.querySelector('h4.heading a[rel="author"]');
-            const authorName = authorLink?.textContent?.trim();
-            if (authorName) {
-                if (!r.authors[authorName]) {
-                    r.authors[authorName] = { works: 0, visits: 0, topWork: null, topWorkVisits: 0 };
-                }
-                r.authors[authorName].works++;
-                r.authors[authorName].visits += visits;
-                
-                // Track the most viewed work by this author
-                // Use (|| 0) to handle old cached data that doesn't have topWorkVisits
-                if (visits > (r.authors[authorName].topWorkVisits || 0)) {
-                    r.authors[authorName].topWork = title;
-                    r.authors[authorName].topWorkVisits = visits;
-                }
-            }
-            
-            // Get tags
-            const fandoms = Array.from(item.querySelectorAll('h5.fandoms a.tag')).map(a => a.textContent?.trim());
-            const relationships = Array.from(item.querySelectorAll('li.relationships a.tag')).map(a => a.textContent?.trim());
-            const freeformTags = Array.from(item.querySelectorAll('li.freeforms a.tag'))
-                .map(a => a.textContent?.trim())
-                .filter(tag => !ARCHIVE_WARNINGS.includes(tag));
-            
-            fandoms.forEach(f => addToCounter(r.fandoms, f, 1));
-            relationships.forEach(rel => addToCounter(r.relationships, rel, 1));
-            freeformTags.forEach(t => addToCounter(r.tags, t, 1));
+
+            const link = item.querySelector('h4.heading a[href*="/works/"]');
+            const workId = link?.getAttribute('href').match(/\/works\/(\d+)/)?.[1]
+                || item.id.match(/^work_(\d+)$/)?.[1];
+            const readingId = item.querySelector('a[href*="/readings/"]')
+                ?.getAttribute('href').match(/\/readings\/(\d+)/)?.[1];
+            const visits = viewed.match(/Visited\s+([\d,]+)\s+time/i);
+            const rating = item.querySelector('span.rating')?.textContent || '';
+            const tags = selector => Array.from(item.querySelectorAll(selector), a => a.textContent.trim());
+            readings.push({
+                id: workId || (readingId ? 'reading-' + readingId : 'missing-' + year + '-' + page + '-' + index),
+                year,
+                title: link?.textContent.trim() || 'Unknown Work',
+                url: workId ? location.origin + '/works/' + workId : '#',
+                visits: visits ? Number(visits[1].replace(/,/g, '')) : 1,
+                words: Number(item.querySelector('dd.words')?.textContent.replace(/,/g, '')) || 0,
+                mature: /mature|explicit/i.test(rating) || /Mature|Explicit/.test(item.textContent),
+                author: item.querySelector('h4.heading a[rel="author"]')?.textContent.trim(),
+                fandoms: tags('h5.fandoms a.tag'),
+                relationships: tags('li.relationships a.tag'),
+                tags: tags('li.freeforms a.tag').filter(tag => !ARCHIVE_WARNINGS.includes(tag))
+            });
         });
-        
-        return foundOlderEntry;
+        return readings;
+    }
+
+    function addReading(item) {
+        initYear(item.year);
+        const r = yearlyStats[item.year].reader;
+        r.fics++;
+        r.words += item.words;
+        if (item.mature) r.matureClicks += item.visits;
+        r.workVisits[item.id] = { title: item.title, url: item.url, visits: item.visits };
+        if (item.author) {
+            if (!r.authors[item.author]) {
+                r.authors[item.author] = { works: 0, visits: 0, topWork: null, topWorkVisits: 0 };
+            }
+            const author = r.authors[item.author];
+            author.works++;
+            author.visits += item.visits;
+            if (item.visits > author.topWorkVisits) {
+                author.topWork = item.title;
+                author.topWorkVisits = item.visits;
+            }
+        }
+        item.fandoms.forEach(tag => addToCounter(r.fandoms, tag));
+        item.relationships.forEach(tag => addToCounter(r.relationships, tag));
+        item.tags.forEach(tag => addToCounter(r.tags, tag));
     }
 
     // ==================== MAIN SCAN ====================
 
-    /**
-     * Start scanning - supports incremental scan with cache
-     * @param {boolean} forceFullScan - If true, ignore cache and scan everything
-     */
     async function startScan(forceFullScan = false) {
         if (isScanning) return;
         isScanning = true;
-        isIncrementalScan = false;
-        cachedYears = [];
-        
-        debugLog('🚀 Starting scan...', forceFullScan ? '(FULL)' : '(checking cache)');
-        updateProgress('正在准备...', 'Preparing scan...', 1);
-        
-        // Reset stats
-        yearlyStats = {};
+        completedUser = null;
         allWorksDebug = [];
-        
-        // Small delay to ensure UI updates
-        await sleep(100);
-        
-        const username = getLoggedInUsername();
-        debugLog('Username found:', username);
-        
-        // Update the title with username
-        const titleEl = document.getElementById('journey-title');
-        if (titleEl && username) {
-            titleEl.textContent = `AO3 Journey for ${username}`;
-        }
-        
-        if (!username) {
-            // Show a user-friendly error for not logged in
-            const progressView = document.getElementById('progress-view');
-            if (progressView) {
-                progressView.innerHTML = `
-                    <div style="text-align: center; padding: 40px 20px;">
-                        <div style="font-size: 48px; margin-bottom: 20px;">🔐</div>
-                        <div style="font-size: 1.3em; font-weight: 700; color: #990000; margin-bottom: 15px;">
-                            请先登录 AO3
-                        </div>
-                        <div style="color: #666; font-size: 14px; margin-bottom: 20px; line-height: 1.6;">
-                            Please log in to AO3 first to view your journey.<br>
-                            点击右上角的 "Log In" 登录后再试。
-                        </div>
-                        <a href="https://archiveofourown.org/users/login" 
-                           style="display: inline-block; background: linear-gradient(135deg, #990000 0%, #cc0000 100%); 
-                                  color: white; padding: 12px 24px; border-radius: 25px; text-decoration: none; 
-                                  font-weight: bold; font-size: 14px;">
-                            Log In to AO3
-                        </a>
-                    </div>
-                `;
-            }
-            debugLog('❌ No username found - user is not logged in');
-            isScanning = false;
-            return;
-        }
-        
+        let db;
         try {
-            const currentYear = new Date().getFullYear();
-            let scanScope;
-            let resumeProgress = null;
-            let resumeStartPage = 1;
-            let resumeStage = null;
-            
-            // Check for incomplete scan progress (unless forcing full scan)
-            if (!forceFullScan) {
-                resumeProgress = loadProgress(username);
-                
-                if (resumeProgress) {
-                    // Found incomplete scan - offer to resume
-                    const resumeChoice = confirm(
-                        `🔄 发现未完成的扫描\nFound incomplete scan from ${new Date(resumeProgress.savedAt).toLocaleString()}\n\n` +
-                        `Stage: ${resumeProgress.stage}, Page: ${resumeProgress.lastPage}\n\n` +
-                        `点击 "确定" 继续扫描，或 "取消" 重新开始\n` +
-                        `Click OK to resume, or Cancel to start fresh`
-                    );
-                    
-                    if (resumeChoice) {
-                        // Resume from saved progress
-                        debugLog('📥 Resuming from saved progress:', resumeProgress.stage, 'page', resumeProgress.lastPage);
-                        yearlyStats = resumeProgress.data || {};
-                        resumeStage = resumeProgress.stage;
-                        resumeStartPage = resumeProgress.lastPage + 1; // Start from next page
-                        updateProgress('恢复扫描进度...', `Resuming from ${resumeProgress.stage} page ${resumeProgress.lastPage}...`, 10);
-                        await sleep(300);
-                    } else {
-                        // User chose to start fresh
-                        clearProgress();
-                        resumeProgress = null;
-                    }
-                }
+            const username = getLoggedInUsername();
+            document.getElementById('journey-header').classList.remove('hidden');
+            document.getElementById('journey-wrapper').classList.remove('year-selected');
+            document.getElementById('year-tabs').textContent = '';
+            document.getElementById('annual-report-banner').textContent = '';
+            document.getElementById('year-content').textContent = '';
+            if (carouselListeners) carouselListeners.abort();
+            if (!username) {
+                updateProgress('Please log in to AO3 first', 'Sign in and reopen Journey.', 0);
+                return;
             }
-            
-            // Check cache unless forcing full scan or resuming
-            if (!forceFullScan && !resumeProgress) {
-                scanScope = determineScanScope(username);
-                
-                if (scanScope.cachedData) {
-                    // Load cached data for past years
-                    debugLog('📦 Loading cached data for years:', scanScope.cachedYears);
-                    updateProgress('加载缓存数据...', 'Loading cached data...', 5);
-                    
-                    // Copy cached years into yearlyStats
-                    for (const year of scanScope.cachedYears) {
-                        if (scanScope.cachedData[year]) {
-                            yearlyStats[year] = scanScope.cachedData[year];
-                        }
-                    }
-                    
-                    cachedYears = scanScope.cachedYears;
-                    isIncrementalScan = true;
-                    
-                    debugLog('✅ Loaded', cachedYears.length, 'years from cache');
-                    debugLog('🔄 Will scan current year:', currentYear);
-                    
-                    await sleep(300);
-                }
-            } else if (forceFullScan) {
-                debugLog('🔄 Force full scan requested - ignoring cache');
-                clearCache();
-            }
-            
-            // Update progress message based on scan type
-            if (isIncrementalScan) {
-                updateProgress(`扫描 ${currentYear} 年数据...`, `Scanning ${currentYear} data (${cachedYears.length} years cached)`, 10);
-            } else if (!resumeProgress) {
-                updateProgress('扫描所有数据...', 'Scanning all data...', 5);
-            }
-            
-            // Determine which stages to run based on resume state
-            // Stage order: works -> inbox -> history
-            // If resuming from a stage, skip all previous stages (they're complete)
-            const targetYear = isIncrementalScan ? currentYear : null;
-            
-            // Fetch creator works (skip if resuming from inbox or history)
-            if (!resumeStage || resumeStage === 'works') {
-                // Check if resuming works stage with saved work URLs
-                const worksResumeData = (resumeStage === 'works' && resumeProgress?.extra) 
-                    ? resumeProgress.extra 
-                    : null;
-                await fetchCreatorWorks(username, targetYear, worksResumeData);
-            } else {
-                debugLog(`⏭️ Skipping works stage (resuming from ${resumeStage})`);
-            }
-            
-            // Fetch inbox comments (skip if resuming from history)
-            if (!resumeStage || resumeStage === 'works' || resumeStage === 'inbox') {
-                const inboxStartPage = (resumeStage === 'inbox') ? resumeStartPage : 1;
-                await fetchInboxComments(username, targetYear, inboxStartPage);
-            } else if (resumeStage === 'history') {
-                debugLog('⏭️ Skipping inbox stage (resuming from history)');
-            }
-            
-            // Fetch reading history (always run, may resume from specific page)
-            const historyStartPage = (resumeStage === 'history') ? resumeStartPage : 1;
-            await fetchReadingHistory(username, targetYear, historyStartPage);
-            
-            updateProgress('Building your journey...', 'Almost done!', 98);
-            await sleep(500);
-            
-            // Save to cache after successful scan
-            saveCache(username, yearlyStats);
-            clearProgress(); // Clear incremental progress - scan completed successfully
-            debugLog('💾 Data saved to cache');
-            
-            // DEBUG: Print summary of what was collected
+            document.getElementById('journey-title').textContent = 'AO3 Journey for ' + username;
+            updateProgress('Preparing scan...', 'Checking saved progress', 0);
+            db = await openScanDatabase(username);
+            await runScan(db, username, forceFullScan);
             if (CONFIG.DEBUG_MODE) {
-                console.log('═══════════════════════════════════════════════════════════');
-                console.log('[AO3 Journey] SCAN COMPLETE - DATA SUMMARY');
-                console.log('═══════════════════════════════════════════════════════════');
-                console.log('Scan type:', isIncrementalScan ? 'INCREMENTAL' : 'FULL');
-                console.log('Cached years:', cachedYears);
-                
-                console.log('\n📚 ALL YOUR WORKS (with parsed dates):');
-                console.table(allWorksDebug);
-                
-                Object.keys(yearlyStats).sort().forEach(year => {
-                    const s = yearlyStats[year];
-                    const isCached = cachedYears.includes(parseInt(year, 10));
-                    console.log(`\n📅 YEAR ${year}:`, isCached ? '(cached)' : '(fresh)');
-                    console.log(`   Creator: ${s.creator.works} works, ${s.creator.words.toLocaleString()} words`);
-                    console.log(`   Reader: ${s.reader.fics} fics read`);
-                    console.log(`   Top Commenters:`, Object.entries(s.creator.commenters).sort((a,b) => b[1]-a[1]).slice(0,5));
-                    console.log(`   Top Kudos Givers:`, Object.entries(s.creator.kudosGivers || {}).sort((a,b) => b[1]-a[1]).slice(0,5));
-                });
-                
-                console.log('\n═══════════════════════════════════════════════════════════');
-                console.log('Debug data available in console:');
-                console.log('  window.ao3JourneyData - Yearly stats');
-                console.log('  window.ao3WorksDebug - All works with dates');
                 window.ao3JourneyData = yearlyStats;
                 window.ao3WorksDebug = allWorksDebug;
             }
-            
             renderResults();
+            completedUser = username;
         } catch (error) {
-            console.error('[AO3 Journey] Scan failed:', error);
-            updateProgress('Error during scan', error.message);
+            console.error('[AO3 Journey] Scan paused:', error);
+            const detail = error.name === 'QuotaExceededError'
+                ? 'Browser storage is full. Free space before retrying.'
+                : error.message;
+            updateProgress('扫描已暂停，请关闭并重新打开报告重试 · Close and reopen Journey to retry', detail);
+        } finally {
+            db?.close();
+            isScanning = false;
         }
-        
-        isScanning = false;
-    }
-    
-    // Alias for backwards compatibility
-    async function startFullScan() {
-        return startScan(false);
     }
 
     // ==================== RENDERING ====================
@@ -2740,14 +2359,7 @@
         // U, V, W, X - Most popular work (by kudos)
         let U = '—', V = 0, W = 0, X = 0;
         if (hasCreatorData && c.topWorks && c.topWorks.length > 0) {
-            // Deduplicate works and find the one with most kudos
-            const worksMap = new Map();
-            c.topWorks.forEach(w => {
-                if (!worksMap.has(w.title) || worksMap.get(w.title).kudos < w.kudos) {
-                    worksMap.set(w.title, w);
-                }
-            });
-            const sortedByKudos = Array.from(worksMap.values()).sort((a, b) => b.kudos - a.kudos);
+            const sortedByKudos = [...c.topWorks].sort((a, b) => b.kudos - a.kudos);
             if (sortedByKudos.length > 0) {
                 const topWork = sortedByKudos[0];
                 U = topWork.title;
@@ -2972,7 +2584,9 @@
     function initCarouselSwipe() {
         const carousel = document.querySelector('.report-carousel');
         const container = document.querySelector('.annual-report-container');
-        if (!carousel) return;
+        if (!carousel || carousel.dataset.bound) return;
+        carousel.dataset.bound = 'true';
+        carouselListeners = new AbortController();
         
         const track = carousel.querySelector('.report-carousel-track');
         const dots = document.querySelectorAll('.page-dot');
@@ -3065,7 +2679,7 @@
             const diff = currentX - startX;
             const offset = (currentPage - 1) * -100 + (diff / carousel.offsetWidth) * 100;
             track.style.transform = `translateX(${offset}%)`;
-        });
+        }, { signal: carouselListeners.signal });
         
         document.addEventListener('mouseup', () => {
             if (!isDragging) return;
@@ -3085,7 +2699,7 @@
             
             startX = 0;
             currentX = 0;
-        });
+        }, { signal: carouselListeners.signal });
         
         // Keyboard navigation
         if (container) {
@@ -3118,8 +2732,11 @@
         }
         
         const sortedYears = Object.keys(yearlyStats).sort((a, b) => b - a);
+        const wrapper = document.getElementById('journey-wrapper');
+        wrapper.classList.toggle('year-selected', sortedYears.length > 0 && !yearlyStats['2025']);
         
         if (sortedYears.length === 0) {
+            exportBtn?.classList.remove('visible');
             document.getElementById('year-tabs').innerHTML = '';
             document.getElementById('year-content').innerHTML = `
                 <div class="empty-state" style="text-align:center;padding:40px;color:#666;">
@@ -3169,14 +2786,8 @@
             // Only set active if no annual report AND this is the first year
             const isActive = !has2025 && i === 0;
             
-            // Get top works (deduplicate and sort)
-            const topWorksMap = new Map();
-            c.topWorks.forEach(w => {
-                if (!topWorksMap.has(w.title) || topWorksMap.get(w.title).score < w.score) {
-                    topWorksMap.set(w.title, w);
-                }
-            });
-            const topWorks = Array.from(topWorksMap.values())
+            // Get top works
+            const topWorks = [...c.topWorks]
                 .sort((a, b) => b.score - a.score)
                 .slice(0, 3);
             
@@ -3191,8 +2802,8 @@
                 .slice(0, 3);
             
             // Get top revisited works
-            const topRevisited = Object.entries(r.workVisits)
-                .sort((a, b) => b[1].visits - a[1].visits)
+            const topRevisited = Object.values(r.workVisits)
+                .sort((a, b) => b.visits - a.visits)
                 .slice(0, 5);
             
             const hasCreatorData = c.works > 0;
@@ -3302,9 +2913,9 @@
                         ${renderTopItems(r.relationships, 3)}
                         
                         <div class="subsection-label">👀 Most Revisited Works</div>
-                        ${topRevisited.length > 0 ? topRevisited.map(([title, data]) => `
+                        ${topRevisited.length > 0 ? topRevisited.map(data => `
                             <div class="list-item">
-                                <a href="${data.url}" class="work-link list-item-title" target="_blank">${escapeHtml(title)}</a>
+                                <a href="${data.url}" class="work-link list-item-title" target="_blank">${escapeHtml(data.title)}</a>
                                 <span class="list-item-value">${data.visits} visits</span>
                             </div>
                         `).join('') : '<div class="empty-state">No works visited</div>'}
@@ -3342,6 +2953,7 @@
                 
                 // Handle both regular year views and annual report view
                 const targetYear = tab.dataset.year;
+                wrapper.classList.toggle('year-selected', !targetYear.startsWith('annual-'));
                 const header = document.getElementById('journey-header');
                 
                 // If clicking annual report tab
@@ -3980,28 +3592,10 @@
                 await document.fonts.ready;
             }
             
-            // Get dimensions AFTER export mode is applied
-            const rect = target.element.getBoundingClientRect();
-            let width, height;
-            
-            // Use fixed 3:4 dimensions for annual report
             const isAnnualReport = target.type === 'annual-report';
-            if (isAnnualReport && EXPORT_CONFIG.annualReport) {
-                width = EXPORT_CONFIG.annualReport.width;   // 621px → 1242px output
-                height = EXPORT_CONFIG.annualReport.height; // 828px → 1656px output
-                debugLog('Annual report FIXED dimensions (3:4):', width, 'x', height, '(output:', width*2, 'x', height*2, ')');
-            } else {
-                // Year view - fixed width, dynamic height with minimal buffer
-                width = EXPORT_CONFIG.yearView.width || 540;
-                const contentHeight = Math.max(rect.height, target.element.scrollHeight);
-                height = contentHeight + 20; // Small 20px buffer only
-                debugLog('Year view dimensions:', width, 'x', height, '(output:', width*3, 'x', height*3, ')');
-            }
-            
-            if (width < 50 || height < 50) {
-                throw new Error('Content area too small to export');
-            }
-            
+            const { width, height } = isAnnualReport
+                ? EXPORT_CONFIG.annualReport : EXPORT_CONFIG.yearView;
+
             // Capture with html2canvas (pink background for annual report, white for others)
             const bgColor = isAnnualReport ? '#fff5f5' : '#ffffff';
             const exportScale = isAnnualReport ? EXPORT_CONFIG.scale : (EXPORT_CONFIG.yearView.scale || 3);
@@ -4022,7 +3616,11 @@
                     if (element.hasAttribute('data-html2canvas-ignore')) return true;
                     return false;
                 },
-                onclone: (clonedDoc) => {
+                onclone: (clonedDoc, clonedTarget) => {
+                    if (!isAnnualReport) {
+                        prepareYearExport(clonedDoc, clonedTarget, width);
+                        return;
+                    }
                     // CRITICAL: Inject export-safe styles into the cloned document
                     injectExportStyles(clonedDoc);
                         
@@ -4131,70 +3729,6 @@
                         el.style.minHeight = '100px';
                         });
                         
-                    // Year view specific styling - solid white background, reduced padding
-                    clonedDoc.querySelectorAll('.year-view.active').forEach(el => {
-                        el.style.cssText = `
-                            display: block !important;
-                            visibility: visible !important;
-                            opacity: 1 !important;
-                            background: #ffffff !important;
-                            background-color: #ffffff !important;
-                            background-image: none !important;
-                            width: ${width}px !important;
-                            max-width: ${width}px !important;
-                            padding: 8px !important;
-                            box-sizing: border-box !important;
-                        `;
-                        });
-                        
-                    // Fix section cards in year view - reduced margin
-                    clonedDoc.querySelectorAll('.year-view.active .section-card').forEach(el => {
-                        let bgColor = '#ffffff';
-                        let borderColor = '#e0e0e0';
-                        if (el.classList.contains('creator')) {
-                            bgColor = '#fffafa';
-                            borderColor = '#990000';
-                        } else if (el.classList.contains('reader')) {
-                            bgColor = '#f8fffd';
-                            borderColor = '#2a9d8f';
-                        }
-                        el.style.cssText = `
-                            background: ${bgColor} !important;
-                            background-image: none !important;
-                            opacity: 1 !important;
-                            border-left: 4px solid ${borderColor} !important;
-                            box-shadow: 3px 3px 10px rgba(0, 0, 0, 0.08) !important;
-                            border-radius: 12px !important;
-                            padding: 15px !important;
-                            margin-bottom: 10px !important;
-                        `;
-                        });
-                        
-                    // Fix stat boxes and list items in year view
-                    clonedDoc.querySelectorAll('.year-view.active .stat-box').forEach(el => {
-                        el.style.cssText = `
-                            background: #fafafa !important;
-                            background-image: none !important;
-                            opacity: 1 !important;
-                            border: 1px solid #eee !important;
-                            border-radius: 8px !important;
-                            padding: 12px !important;
-                        `;
-                        });
-                    
-                    clonedDoc.querySelectorAll('.year-view.active .list-item').forEach(el => {
-                        el.style.cssText = `
-                            background: transparent !important;
-                            background-image: none !important;
-                            opacity: 1 !important;
-                            border: none !important;
-                            border-bottom: 1px solid #eee !important;
-                            border-radius: 0 !important;
-                            padding: 8px 0 !important;
-                            margin-bottom: 0 !important;
-                        `;
-                    });
-                    
                     // CRITICAL: For annual report, physically move footer to be direct child of container
                     const annualContainer = clonedDoc.querySelector('.annual-report-container');
                     if (annualContainer) {
@@ -4309,6 +3843,16 @@
             }
     }
 
+    // Let html2canvas derive the height from the final layout in its iframe.
+    function prepareYearExport(clonedDoc, view, width) {
+        clonedDoc.body.textContent = '';
+        clonedDoc.body.appendChild(view);
+        view.classList.add('year-export');
+        view.style.width = width + 'px';
+        view.style.fontFamily = "'Segoe UI', system-ui, sans-serif";
+        view.style.color = '#111';
+    }
+
     // ==================== UI CREATION ====================
 
     function createUI() {
@@ -4365,17 +3909,20 @@
             overlay.style.display = 'flex';
             
             // Step 1: Check if data is available
-            const hasData = Object.keys(yearlyStats).length > 0 && yearlyStats['2025'];
+            if (isScanning) return;
+            const hasData = completedUser && completedUser === getLoggedInUsername();
+            if (hasData && !yearlyStats['2025']) return;
             
-            if (!isScanning && !hasData) {
+            if (!hasData) {
                 // Step 3: No data - start scanning
                 document.getElementById('progress-view').style.display = 'block';
                 document.getElementById('results-view').style.display = 'none';
                 document.getElementById('export-journey')?.classList.remove('visible');
                 document.getElementById('refresh-journey')?.classList.remove('visible');
                 updateProgress('Initializing...', '', 0);
-                startFullScan();
-            } else if (hasData) {
+                startScan();
+            } else {
+                document.getElementById('journey-wrapper').classList.remove('year-selected');
                 // Step 2: Data available - check confirmation status
                 const header = document.getElementById('journey-header');
                 

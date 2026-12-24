@@ -69,10 +69,11 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
 
 ### 💾 Smart Caching
 
-- Local storage caching for faster subsequent loads
-- Incremental scanning (only fetches new data)
-- Progress saving during long scans (resume if interrupted)
-- Force refresh option when needed
+- Each AO3 account has its own local cache. Journey reuses unchanged creator works and earlier history on subsequent scans.
+- Journey saves each completed page and creator work automatically. After an interruption, open Journey in the same browser and AO3 account and choose **OK** to resume. **Cancel** starts a new scan.
+- Use **Refresh** to rescan all years, including older entries you edited or deleted. The new results replace the previous cache after the scan finishes.
+
+**Upgrading from 1.0.0** — Finish any scan in progress before upgrading. The first scan in 1.0.1 rebuilds the cache using AO3 work IDs so different stories with the same title count separately. This scan can also be resumed.
 
 ### 📸 Export Feature
 
@@ -154,7 +155,7 @@ This script:
 - ✅ Reads your public profile and works
 - ✅ Reads your reading history
 - ✅ Reads your inbox for comment/kudos data
-- ✅ Stores data locally in your browser's localStorage
+- ✅ Stores scan results and progress locally in your browser’s IndexedDB
 - ❌ Does **NOT** send any data to external servers
 - ❌ Does **NOT** modify any AO3 content
 
@@ -171,12 +172,11 @@ This script:
 ### Scanning Takes Too Long
 - Large histories may take 5-10 minutes on first scan
 - Subsequent scans use cached data and are much faster
-- Don't close the tab during scanning
-- If interrupted, you'll be prompted to resume next time
+- If the connection drops, close and reopen Journey to resume. Clearing AO3 site data also clears saved progress.
 
 ### Export Issues
 - Make sure the report is fully loaded before exporting
-- Try scrolling through the entire report first
+- Select a numbered year tab to export the full summary, including any rows below the screen
 - On iOS, images can be shared via the native share sheet
 
 ### Script Not Appearing
