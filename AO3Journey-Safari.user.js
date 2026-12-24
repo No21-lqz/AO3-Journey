@@ -16,7 +16,24 @@
     'use strict';
 
     // ==================== CONFIGURATION ====================
+    // Keep screen styles and the solid colors used by html2canvas in sync.
+    const THEME = {
+        cream: '#fff5cb',
+        paper: '#fffdf2',
+        peach: '#ffeedb',
+        butter: '#fff6cf',
+        honey: '#ffdc80',
+        orange: '#f47a35',
+        gold: '#e6a126',
+        accent: '#a63910',
+        ochre: '#825200',
+        ink: '#482c1d',
+        muted: '#765538',
+        line: '#ebd6a1'
+    };
+
     const CONFIG = {
+        REPORT_YEAR: 2026,
         REQUEST_DELAY: 1300, // Delay between requests (ms) to respect AO3's servers
         OVERLAP_COUNT: 8, // Consecutive matching entries before reusing older activity
         MAX_INBOX_PAGES: 100, // Maximum inbox pages to scan
@@ -27,7 +44,7 @@
     // Output: 1242px × 1660px fixed size
     const EXPORT_CONFIG = {
         scale: 2,                    // 2x for retina quality
-        backgroundColor: '#ffffff',
+        backgroundColor: THEME.paper,
         imageType: 'image/png',
         
         // Annual Report fixed dimensions - 1242px × 1660px output
@@ -44,7 +61,7 @@
                 header: '15px',      // Header margin bottom (more space before page label)
             },
             font: {
-                year: '62px',        // 2025 - enlarged 120%
+                year: '62px',        // Year - enlarged 120%
                 subtitle: '26px',    // 年度报告 - enlarged 120%
                 userInfo: '20px',    // Username, 这是你在AO3的第X年 - enlarged 120%
                 pageLabel: '22px',   // 阅读者报告 / 创作者报告
@@ -56,10 +73,10 @@
                 blessing: '22px',    // Footer blessing font size
             },
             colors: {
-                background: '#fff5f5',   // Light pink background
-                text: '#111',            // Main text color
-                accent: '#990000',       // Dark red accent
-                divider: 'rgba(153,0,0,0.35)', // Divider color
+                background: THEME.cream,   // Cream background
+                text: THEME.ink,            // Main text color
+                accent: THEME.accent,       // Burnt orange accent
+                divider: 'rgba(173, 79, 12, 0.35)', // Divider color
             },
             borderRadius: '12px',    // Section border radius
             dividerHeight: '2px',    // Divider line height
@@ -162,7 +179,7 @@
             `;
         }
         
-        // Fix year title (2025) - slightly smaller
+        // Fix year title - slightly smaller
         clonedDoc.querySelectorAll('.report-year').forEach(el => {
             el.style.cssText = `
                 font-size: ${cfg.font.year} !important;
@@ -178,7 +195,7 @@
         clonedDoc.querySelectorAll('.report-subtitle').forEach(el => {
             el.style.cssText = `
                 font-size: ${cfg.font.subtitle} !important;
-                color: #666 !important;
+                color: ${THEME.muted} !important;
                 letter-spacing: 6px !important;
                 margin-bottom: 15px !important;
             `;
@@ -189,19 +206,19 @@
             el.style.cssText = `
                 font-size: ${cfg.font.userInfo} !important;
                 padding: 10px 20px !important;
-                background: ${cfg.colors.accent} !important;
-                color: #fff !important;
+                background: ${THEME.honey} !important;
+                color: ${THEME.ink} !important;
                 border-radius: 25px !important;
                 margin-bottom: 15px !important;
                 text-align: center !important;
             `;
         });
         
-        // Fix years-badge number to be WHITE (not red)
+        // Keep the number legible on the gold badge
         clonedDoc.querySelectorAll('.years-badge .report-number').forEach(el => {
             el.style.cssText = `
-                color: #fff !important;
-                -webkit-text-fill-color: #fff !important;
+                color: ${THEME.ink} !important;
+                -webkit-text-fill-color: ${THEME.ink} !important;
                 font-weight: 700 !important;
                 font-size: 1.3em !important;
             `;
@@ -257,12 +274,12 @@
         // Fix sections - internal cards with natural height, compact spacing
         clonedDoc.querySelectorAll('.report-section').forEach(el => {
             el.style.cssText = `
-                background: #ffffff !important;
+                background: ${THEME.paper} !important;
                 background-image: none !important;
                 padding: 10px 10px !important;
                 border-radius: ${cfg.borderRadius} !important;
                 margin-bottom: 8px !important;
-                box-shadow: 3px 3px 10px rgba(0, 0, 0, 0.12) !important;
+                box-shadow: 3px 3px 10px rgba(126, 73, 10, 0.12) !important;
                 overflow: hidden !important;
                 flex: none !important;
             `;
@@ -292,7 +309,7 @@
         clonedDoc.querySelectorAll('.report-divider').forEach(el => {
             el.style.cssText = `
                 height: 1px !important;
-                background: linear-gradient(90deg, transparent, rgba(153,0,0,0.25), transparent) !important;
+                background: linear-gradient(90deg, transparent, rgba(173, 79, 12, 0.25), transparent) !important;
                 margin: 6px 0 !important;
                 display: block !important;
                 border: none !important;
@@ -304,9 +321,9 @@
             el.style.cssText = `font-size: ${cfg.font.highlight} !important; font-weight: 700 !important;`;
         });
         
-        // Fix report-number but EXCLUDE the one inside years-badge (should stay white)
+        // Fix report-number but EXCLUDE the one inside years-badge
         clonedDoc.querySelectorAll('.report-number').forEach(el => {
-            // Skip if inside years-badge - should remain WHITE
+            // Skip if inside years-badge
             if (el.closest('.years-badge')) {
                 return;
             }
@@ -336,7 +353,7 @@
         clonedDoc.querySelectorAll('.report-decoration').forEach(el => {
             el.style.cssText = `
                 font-size: 16px !important;
-                color: rgba(153, 0, 0, 0.4) !important;
+                color: rgba(173, 79, 12, 0.4) !important;
                 margin-bottom: 6px !important;
                 letter-spacing: 8px !important;
                 display: block !important;
@@ -354,7 +371,7 @@
         });
         
         clonedDoc.querySelectorAll('.report-quote').forEach(el => {
-            el.style.cssText = `font-size: ${cfg.font.quote} !important; color: #444 !important; font-style: italic !important; margin-bottom: 10px !important;`;
+            el.style.cssText = `font-size: ${cfg.font.quote} !important; color: ${THEME.ink} !important; font-style: italic !important; margin-bottom: 10px !important;`;
         });
         
         clonedDoc.querySelectorAll('.report-blessing').forEach(el => {
@@ -480,13 +497,13 @@
             position: fixed;
             bottom: 20px;
             right: 20px;
-            background: linear-gradient(135deg, #990000 0%, #660000 100%);
-            color: white;
+            background: linear-gradient(115deg, #ffe995, #ffad61);
+            color: ${THEME.ink};
             border: 2px solid rgba(255,255,255,0.3);
             padding: 14px 24px;
             border-radius: 50px;
             font-weight: bold;
-            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+            box-shadow: 0 4px 20px rgba(159, 74, 14, 0.25);
             z-index: 999999;
             cursor: pointer;
             font-size: 15px;
@@ -496,7 +513,7 @@
         }
         #floating-journey-btn:hover {
             transform: translateY(-2px);
-            box-shadow: 0 6px 25px rgba(0,0,0,0.6);
+            box-shadow: 0 6px 25px rgba(159, 74, 14, 0.32);
         }
         
         /* Mobile: Slightly smaller button, keep bottom-right position */
@@ -516,21 +533,13 @@
             width: 100vw;
             height: 100vh;
             height: -webkit-fill-available; /* iOS Safari fix */
-            background: radial-gradient(ellipse at center, 
-                rgba(249, 249, 249, 1) 0%,
-                rgba(249, 249, 249, 1) 50%,
-                rgba(249, 249, 249, 0.97) 60%,
-                rgba(249, 249, 249, 0.9) 70%,
-                rgba(249, 249, 249, 0.75) 80%,
-                rgba(249, 249, 249, 0.5) 90%,
-                rgba(249, 249, 249, 0.2) 100%
-            );
+            background: radial-gradient(ellipse at center, ${THEME.paper} 10%, ${THEME.cream} 74%, #ffe4a9 100%);
             z-index: 1000000;
             display: none;
             flex-direction: column;
             align-items: center;
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
-            color: #111;
+            color: ${THEME.ink};
             overflow-y: scroll; /* Changed from auto to scroll */
             overflow-x: hidden;
             -webkit-overflow-scrolling: touch;
@@ -545,9 +554,9 @@
             width: 100%;
             max-width: 650px;
             margin: 80px auto 20px auto;
-            background: rgba(255, 255, 255, 0.98);
+            background: ${THEME.paper};
             border-radius: 20px;
-            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.15);
+            box-shadow: 0 10px 40px rgba(126, 73, 10, 0.15);
             min-height: min-content;
         }
         
@@ -585,7 +594,7 @@
         }
         
         #journey-sync, #journey-sync-step {
-            color: #555;
+            color: ${THEME.muted};
             font-size: 12px;
             line-height: 1.45;
             overflow-wrap: anywhere;
@@ -603,7 +612,7 @@
         }
         
         #journey-title {
-            color: #990000;
+            color: ${THEME.accent};
             margin: 0;
             font-family: 'Times New Roman', Times, serif;
             font-size: 1.4em;
@@ -646,10 +655,10 @@
         #close-journey,
         #export-journey,
         #refresh-journey {
-            background: #990000 !important;
-            background-color: #990000 !important;
+            background: #ffe9a7 !important;
+            background-color: #ffe9a7 !important;
             background-image: none !important;
-            color: #ffffff !important;
+            color: ${THEME.ink} !important;
             border: none !important;
             border-color: transparent !important;
             padding: 10px 20px !important;
@@ -674,9 +683,9 @@
         #refresh-journey:hover,
         #refresh-journey:active,
         #refresh-journey:focus {
-            background: #bb0000 !important;
-            background-color: #bb0000 !important;
-            color: #ffffff !important;
+            background: ${THEME.honey} !important;
+            background-color: ${THEME.honey} !important;
+            color: ${THEME.ink} !important;
         }
         #export-journey,
         #refresh-journey {
@@ -711,8 +720,8 @@
         .annual-report-tab {
             display: inline-block;
             padding: 12px 28px !important;
-            background: linear-gradient(135deg, #990000 0%, #cc3333 50%, #990000 100%) !important;
-            color: white !important;
+            background: linear-gradient(115deg, #ffe88f, ${THEME.honey} 48%, #ffab62) !important;
+            color: ${THEME.ink} !important;
             border: none !important;
             border-radius: 25px !important;
             font-weight: 700 !important;
@@ -720,14 +729,14 @@
             cursor: pointer;
             -webkit-animation: tabGlow 2s ease-in-out infinite;
             animation: tabGlow 2s ease-in-out infinite;
-            box-shadow: 0 4px 15px rgba(153, 0, 0, 0.3);
+            box-shadow: 0 4px 15px rgba(173, 79, 12, 0.3);
             transition: all 0.2s ease;
             -webkit-tap-highlight-color: transparent;
         }
         
         .annual-report-tab:hover {
             transform: translateY(-2px);
-            box-shadow: 0 6px 20px rgba(153, 0, 0, 0.4);
+            box-shadow: 0 6px 20px rgba(173, 79, 12, 0.4);
         }
         
         /* Mobile: smaller annual tab */
@@ -760,9 +769,9 @@
         
         .year-tab {
             padding: 10px 18px;
-            background: #fff;
-            color: #666;
-            border: 1px solid #ddd;
+            background: ${THEME.paper};
+            color: ${THEME.muted};
+            border: 1px solid ${THEME.line};
             border-radius: 25px;
             cursor: pointer;
             font-size: 14px;
@@ -771,13 +780,13 @@
             -webkit-tap-highlight-color: transparent;
         }
         .year-tab:hover {
-            background: #f5f5f5;
-            color: #333;
+            background: ${THEME.butter};
+            color: ${THEME.ink};
         }
         .year-tab.active {
-            background: linear-gradient(135deg, #990000 0%, #cc0000 100%);
-            color: white;
-            border-color: #990000;
+            background: linear-gradient(125deg, ${THEME.honey}, #ffad61);
+            color: ${THEME.ink};
+            border-color: #ce651d;
         }
         
         #journey-content {
@@ -815,24 +824,24 @@
         }
         
         .section-card {
-            background: #fff;
+            background: ${THEME.paper};
             padding: 20px;
             border-radius: 16px;
-            border: 1px solid #e0e0e0;
+            border: 1px solid ${THEME.line};
             margin-bottom: 15px;
             box-sizing: border-box;
-            box-shadow: 4px 4px 12px rgba(0, 0, 0, 0.1);
+            box-shadow: 4px 4px 12px rgba(126, 73, 10, 0.1);
         }
         .section-card:last-child {
             margin-bottom: 0;
         }
         .section-card.creator {
-            border-left: 4px solid #990000;
-            background: linear-gradient(135deg, #fff 0%, #fff5f5 100%);
+            border-left: 4px solid ${THEME.orange};
+            background: linear-gradient(135deg, ${THEME.paper} 0%, ${THEME.peach} 100%);
         }
         .section-card.reader {
-            border-left: 4px solid #2a9d8f;
-            background: linear-gradient(135deg, #fff 0%, #f5fffd 100%);
+            border-left: 4px solid ${THEME.gold};
+            background: linear-gradient(135deg, ${THEME.paper} 0%, ${THEME.butter} 100%);
         }
         
         .section-title {
@@ -845,8 +854,8 @@
             align-items: center;
             gap: 8px;
         }
-        .section-card.creator .section-title { color: #990000; }
-        .section-card.reader .section-title { color: #2a9d8f; }
+        .section-card.creator .section-title { color: ${THEME.accent}; }
+        .section-card.reader .section-title { color: ${THEME.ochre}; }
         
         .stats-grid {
             display: grid;
@@ -856,13 +865,13 @@
         }
         
         .stat-box {
-            background: rgba(0,0,0,0.04);
+            background: rgba(231, 151, 31, 0.10);
             padding: 15px;
             border-radius: 12px;
         }
         .stat-label {
             font-size: 12px;
-            color: #555;
+            color: ${THEME.muted};
             text-transform: uppercase;
             letter-spacing: 0.5px;
             margin-bottom: 6px;
@@ -871,26 +880,26 @@
         .stat-value {
             font-size: 28px;
             font-weight: 700;
-            color: #111;
+            color: ${THEME.ink};
             line-height: 1;
         }
         
         .subsection-label {
             font-size: 14px;
             font-weight: 600;
-            color: #444;
+            color: ${THEME.ink};
             text-transform: uppercase;
             letter-spacing: 0.5px;
             margin: 20px 0 10px 0;
             padding-top: 15px;
-            border-top: 1px solid #eee;
+            border-top: 1px solid ${THEME.line};
         }
         .list-item {
             display: flex;
             justify-content: space-between;
             align-items: center;
             padding: 10px 0;
-            border-bottom: 1px solid #eee;
+            border-bottom: 1px solid ${THEME.line};
             font-size: 13px;
         }
         .list-item:last-child {
@@ -898,7 +907,7 @@
         }
         
         .list-item-title {
-            color: #111;
+            color: ${THEME.ink};
             font-weight: 600;
             flex: 1;
             margin-right: 10px;
@@ -908,26 +917,26 @@
         }
         
         .list-item-value {
-            color: #990000;
+            color: ${THEME.accent};
             font-weight: 700;
             white-space: nowrap;
         }
         .section-card.reader .list-item-value {
-            color: #2a9d8f;
+            color: ${THEME.ochre};
         }
         
         .work-link {
-            color: #111 !important;
+            color: ${THEME.ink} !important;
             font-weight: 600;
             text-decoration: none;
             transition: color 0.2s;
         }
         .work-link:hover {
-            color: #990000 !important;
+            color: ${THEME.accent} !important;
         }
         
         .empty-state {
-            color: #888;
+            color: ${THEME.muted};
             font-size: 12px;
             font-style: italic;
             padding: 10px 0;
@@ -946,7 +955,7 @@
             font-size: 1.3em;
             font-weight: 700;
             margin-bottom: 20px;
-            color: #990000;
+            color: ${THEME.accent};
         }
         #progress-title .dots {
             display: inline-block;
@@ -971,12 +980,12 @@
             100% { content: ''; }
         }
         #progress-status {
-            color: #666;
+            color: ${THEME.muted};
             font-size: 14px;
             margin-bottom: 15px;
         }
         #progress-bar-container {
-            background: #ddd;
+            background: ${THEME.line};
             border-radius: 10px;
             height: 8px;
             overflow: hidden;
@@ -985,14 +994,14 @@
             max-width: 300px;
         }
         #progress-bar {
-            background: linear-gradient(90deg, #990000 0%, #cc3333 100%);
+            background: linear-gradient(90deg, ${THEME.gold}, ${THEME.orange});
             height: 100%;
             width: 0%;
             transition: width 0.3s ease;
             border-radius: 10px;
         }
         #progress-detail {
-            color: #888;
+            color: ${THEME.muted};
             font-size: 12px;
         }
         
@@ -1003,12 +1012,12 @@
         /* ==================== 年度报告 ANNUAL REPORT STYLES ==================== */
         
         @-webkit-keyframes tabGlow {
-            0%, 100% { box-shadow: 0 4px 15px rgba(153, 0, 0, 0.3); }
-            50% { box-shadow: 0 4px 25px rgba(204, 51, 51, 0.5); }
+            0%, 100% { box-shadow: 0 4px 15px rgba(173, 79, 12, 0.3); }
+            50% { box-shadow: 0 4px 25px rgba(239, 148, 25, 0.5); }
         }
         @keyframes tabGlow {
-            0%, 100% { box-shadow: 0 4px 15px rgba(153, 0, 0, 0.3); }
-            50% { box-shadow: 0 4px 25px rgba(204, 51, 51, 0.5); }
+            0%, 100% { box-shadow: 0 4px 15px rgba(173, 79, 12, 0.3); }
+            50% { box-shadow: 0 4px 25px rgba(239, 148, 25, 0.5); }
         }
         
         .annual-report-view {
@@ -1025,7 +1034,7 @@
             animation: fadeIn 0.5s ease;
         }
         
-        /* Desktop wrapper - clean white background */
+        /* Desktop wrapper */
         .annual-report-wrapper {
             width: 100%;
             min-height: 100%;
@@ -1037,20 +1046,13 @@
             align-items: flex-start;
             padding: 0;
             box-sizing: border-box;
-            background: #fff;
+            background: ${THEME.paper};
             touch-action: pan-y;
         }
         
-        /* Light red container - full width to match white background */
+        /* Full-width cream panel */
         .annual-report-container {
-            background: linear-gradient(180deg, 
-                #ffffff 0%, 
-                #fff8f8 10%, 
-                #fff5f5 25%, 
-                #fff0f0 50%, 
-                #fff5f5 75%, 
-                #fff8f8 90%, 
-                #ffffff 100%);
+            background: linear-gradient(160deg, #fff9df, ${THEME.cream} 40%, #ffe6b8 100%);
             padding: 8px 0 10px 0;
             position: relative;
             overflow: visible;
@@ -1081,7 +1083,7 @@
             font-family: 'Times New Roman', Times, serif;
             font-size: 11px;
             font-weight: normal;
-            color: #990000;
+            color: ${THEME.accent};
             line-height: 14px;
         }
         
@@ -1133,7 +1135,7 @@
             width: 10px;
             height: 10px;
             border-radius: 50%;
-            background: #ddd;
+            background: ${THEME.line};
             cursor: pointer;
             -webkit-transition: all 0.3s ease;
             transition: all 0.3s ease;
@@ -1143,19 +1145,19 @@
         }
         
         .page-dot.active {
-            background: #8B0000;
+            background: ${THEME.accent};
             -webkit-transform: scale(1.2);
             transform: scale(1.2);
         }
         
         .page-dot:hover {
-            background: #cc6666;
+            background: ${THEME.orange};
         }
         
         /* Swipe hint */
         .swipe-hint {
             text-align: center;
-            color: #999;
+            color: ${THEME.muted};
             font-size: 12px;
             padding: 5px 0;
             opacity: 1;
@@ -1175,7 +1177,7 @@
         .page-label {
             text-align: center;
             font-size: 16px;
-            color: #990000;
+            color: ${THEME.accent};
             font-weight: 700;
             margin-top: 5px;
             margin-bottom: 12px;
@@ -1209,12 +1211,12 @@
             right: 0;
             bottom: 0;
             background-image: 
-                radial-gradient(2px 2px at 20px 30px, rgba(153,0,0,0.08), transparent),
-                radial-gradient(2px 2px at 40px 70px, rgba(204,51,51,0.06), transparent),
-                radial-gradient(2px 2px at 50px 160px, rgba(153,0,0,0.06), transparent),
-                radial-gradient(2px 2px at 90px 40px, rgba(153,0,0,0.08), transparent),
-                radial-gradient(2px 2px at 130px 80px, rgba(204,51,51,0.06), transparent),
-                radial-gradient(2px 2px at 160px 120px, rgba(153,0,0,0.06), transparent);
+                radial-gradient(2px 2px at 20px 30px, rgba(173, 79, 12, 0.08), transparent),
+                radial-gradient(2px 2px at 40px 70px, rgba(239, 148, 25, 0.06), transparent),
+                radial-gradient(2px 2px at 50px 160px, rgba(173, 79, 12, 0.06), transparent),
+                radial-gradient(2px 2px at 90px 40px, rgba(173, 79, 12, 0.08), transparent),
+                radial-gradient(2px 2px at 130px 80px, rgba(239, 148, 25, 0.06), transparent),
+                radial-gradient(2px 2px at 160px 120px, rgba(173, 79, 12, 0.06), transparent);
             background-size: 200px 200px;
             pointer-events: none;
         }
@@ -1230,7 +1232,7 @@
         .report-year {
             font-size: 60px;
             font-weight: 700;
-            background: linear-gradient(135deg, #990000 0%, #cc3333 50%, #990000 100%);
+            background: linear-gradient(125deg, #883106, #c5490a, #983004);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
             background-clip: text;
@@ -1240,20 +1242,20 @@
         
         .report-subtitle {
             font-size: 16px;
-            color: #666;
+            color: ${THEME.muted};
             letter-spacing: 4px;
             margin-bottom: 25px;
         }
         
         .report-section {
-            background: rgba(255, 255, 255, 0.95);
+            background: ${THEME.paper};
             -webkit-backdrop-filter: blur(10px);
             backdrop-filter: blur(10px);
             border-radius: 12px;
             padding: 16px 14px;
             margin-bottom: 12px;
-            border: 1px solid rgba(153, 0, 0, 0.1);
-            box-shadow: 3px 3px 10px rgba(0, 0, 0, 0.12);
+            border: 1px solid rgba(173, 79, 12, 0.1);
+            box-shadow: 3px 3px 10px rgba(126, 73, 10, 0.12);
             position: relative;
             z-index: 1;
             overflow: hidden;
@@ -1262,17 +1264,17 @@
         }
         
         .report-section.creator {
-            border-left: 4px solid #990000;
+            border-left: 4px solid ${THEME.orange};
         }
         
         .report-section.reader {
-            border-left: 4px solid #cc3333;
+            border-left: 4px solid ${THEME.gold};
         }
         
         .report-text {
             font-size: 17px;
             line-height: 1.8;
-            color: #111;
+            color: ${THEME.ink};
             text-align: left;
             margin-bottom: 12px;
             word-break: break-word;
@@ -1291,27 +1293,27 @@
         }
         
         .report-highlight {
-            color: #b8860b;
+            color: ${THEME.ochre};
             font-weight: 700;
             font-size: 1.35em;
         }
         
-        .report-highlight.pink {
-            color: #990000;
+        .report-highlight.coral {
+            color: ${THEME.accent};
         }
         
-        .report-highlight.blue {
-            color: #cc3333;
+        .report-highlight.amber {
+            color: ${THEME.ochre};
         }
         
-        .report-highlight.green {
-            color: #228b22;
+        .report-highlight.chestnut {
+            color: #795229;
         }
         
         .report-number {
             font-size: 1.5em;
             font-weight: 700;
-            color: #990000;
+            color: ${THEME.accent};
         }
         
         .report-emoji {
@@ -1321,7 +1323,7 @@
         
         .report-divider {
             height: 1px;
-            background: linear-gradient(90deg, transparent, rgba(153,0,0,0.2), transparent);
+            background: linear-gradient(90deg, transparent, rgba(173, 79, 12, 0.2), transparent);
             margin: 14px 0;
         }
         
@@ -1335,7 +1337,7 @@
         
         .report-decoration {
             font-size: 16px;
-            color: rgba(153, 0, 0, 0.4);
+            color: rgba(173, 79, 12, 0.4);
             margin-bottom: 6px;
             letter-spacing: 8px;
             margin-bottom: 15px;
@@ -1343,7 +1345,7 @@
         
         .report-quote {
             font-size: 17px;
-            color: #444;
+            color: ${THEME.ink};
             font-style: italic;
             margin-bottom: 12px;
             padding: 0 10px;
@@ -1352,7 +1354,7 @@
         .report-blessing {
             font-size: 22px;
             font-weight: 700;
-            background: linear-gradient(135deg, #990000 0%, #cc3333 100%);
+            background: linear-gradient(125deg, ${THEME.accent}, #b8490c);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
             background-clip: text;
@@ -1366,18 +1368,18 @@
         
         .years-badge {
             display: inline-block;
-            background: linear-gradient(135deg, #990000 0%, #cc3333 100%);
-            color: white;
+            background: linear-gradient(115deg, #ffe999, ${THEME.honey}, #ffbc78);
+            color: ${THEME.ink};
             padding: 10px 22px;
             border-radius: 50px;
             font-size: 17px;
             margin-bottom: 20px;
-            box-shadow: 0 4px 15px rgba(153, 0, 0, 0.4);
+            box-shadow: 0 4px 15px rgba(173, 79, 12, 0.4);
             text-align: center;
         }
         
         .years-badge .report-number {
-            color: #fff;
+            color: ${THEME.ink};
             font-weight: 700;
             font-size: 1.3em;
         }
@@ -1523,7 +1525,7 @@
         }
         
         .confirm-subtitle {
-            color: #666;
+            color: ${THEME.muted};
             font-size: 11px;
             line-height: 1.5;
         }
@@ -1589,7 +1591,7 @@
             }
             .annual-report-wrapper {
                 padding: 0 !important;
-                background: #fff !important;
+                background: ${THEME.paper} !important;
             }
             .annual-report-container {
                 padding: 5px 0 8px 0 !important;
@@ -1667,7 +1669,7 @@
             .subsection-label {
                 font-size: 12px !important;
                 font-weight: 600 !important;
-                color: #444 !important;
+                color: ${THEME.ink} !important;
                 margin: 12px 0 8px 0 !important;
             }
         }
@@ -1692,7 +1694,7 @@
         }
         
         .export-mode .annual-report-container {
-            background: #fff5f5 !important;
+            background: ${THEME.cream} !important;
             background-image: none !important;
             margin: 0 !important;
             border-radius: 0 !important;
@@ -1716,7 +1718,7 @@
             font-family: 'Times New Roman', Times, serif !important;
             font-size: 18px !important;  /* increased by 2px */
             font-weight: normal !important;
-            color: #990000 !important;
+            color: ${THEME.accent} !important;
             line-height: 22px !important;  /* Match logo height */
         }
         
@@ -1724,7 +1726,7 @@
         .export-mode .annual-report-view {
             padding: 0 !important;
             margin: 0 !important;
-            background: #fff5f5 !important;
+            background: ${THEME.cream} !important;
         }
         
         /* Fix text layout consistency for export - 1242px × 1660px output */
@@ -1753,13 +1755,13 @@
         .export-mode .years-badge {
             font-size: 20px !important;
             padding: 10px 20px !important;
-            color: #fff !important;
+            color: ${THEME.ink} !important;
             text-align: center !important;
         }
         
         .export-mode .years-badge .report-number {
-            color: #fff !important;
-            -webkit-text-fill-color: #fff !important;
+            color: ${THEME.ink} !important;
+            -webkit-text-fill-color: ${THEME.ink} !important;
         }
         
         .export-mode .page-label {
@@ -1795,7 +1797,7 @@
         
         .export-mode .report-quote {
             font-size: 17px !important;
-            color: #444 !important;
+            color: ${THEME.ink} !important;
             font-style: italic !important;
             display: block !important;
         }
@@ -1803,7 +1805,7 @@
         .export-mode .report-blessing {
             font-size: 22px !important;
             font-weight: 700 !important;
-            color: #990000 !important;
+            color: ${THEME.accent} !important;
             display: block !important;
         }
         
@@ -1813,19 +1815,19 @@
         
         .export-mode .report-number {
             font-size: 1.4em !important;
-            color: #990000 !important;
+            color: ${THEME.accent} !important;
             font-weight: 700 !important;
         }
         
-        /* Override: years-badge number must be WHITE */
+        /* Keep the number legible on the gold badge */
         .export-mode .years-badge .report-number {
-            color: #ffffff !important;
-            -webkit-text-fill-color: #ffffff !important;
+            color: ${THEME.ink} !important;
+            -webkit-text-fill-color: ${THEME.ink} !important;
         }
         
         .export-mode .report-divider {
             height: 1px !important;
-            background: linear-gradient(90deg, transparent, rgba(153,0,0,0.25), transparent) !important;
+            background: linear-gradient(90deg, transparent, rgba(173, 79, 12, 0.25), transparent) !important;
             margin: 6px 0 !important;
             display: block !important;
             width: 100% !important;
@@ -1935,16 +1937,16 @@
             padding: 14px 14px 34px;
             margin: 0;
             animation: none;
-            background: #fff;
+            background: ${THEME.paper};
         }
         .year-export .section-card {
             padding: 16px !important;
             margin-bottom: 14px !important;
-            background: #fff;
+            background: ${THEME.paper};
             box-shadow: none;
         }
-        .year-export .section-card.creator { background: #fffafa; }
-        .year-export .section-card.reader { background: #f8fffd; }
+        .year-export .section-card.creator { background: ${THEME.peach}; }
+        .year-export .section-card.reader { background: ${THEME.butter}; }
         .year-export .section-title {
             font-size: 16px !important;
             margin-bottom: 14px !important;
@@ -2881,7 +2883,7 @@
         // Retain the reader's place when the background update finishes.
         if (selected && yearlyStats[selected]) {
             wrapper.querySelector('.year-tab[data-year="' + selected + '"]')?.click();
-        } else if (yearlyStats['2025'] && hasConfirmedAnnualReport) {
+        } else if (yearlyStats[CONFIG.REPORT_YEAR] && hasConfirmedAnnualReport) {
             document.getElementById('confirm-yes-btn')?.click();
             if (page) wrapper.querySelector('.page-dot[data-page="' + page + '"]')?.click();
         }
@@ -2994,7 +2996,7 @@
         return num.toString();
     }
 
-    function renderConfirmationUI(year = 2025) {
+    function renderConfirmationUI(year = CONFIG.REPORT_YEAR) {
         return `
             <div class="report-confirm-view active" data-year="confirm-${year}">
                 <div class="confirm-container">
@@ -3021,7 +3023,7 @@
         `;
     }
 
-    function renderAnnualReport(year = 2025, username = '') {
+    function renderAnnualReport(year = CONFIG.REPORT_YEAR, username = '') {
         const stats = yearlyStats[year];
         if (!stats) return '';
         
@@ -3030,8 +3032,7 @@
         
         const allYears = Object.keys(yearlyStats).map(y => parseInt(y, 10)).sort((a, b) => a - b);
         const firstYear = allYears[0];
-        const currentYear = new Date().getFullYear();
-        const yearsOnAO3 = currentYear - firstYear + 1;
+        const yearsOnAO3 = year - firstYear + 1;
         
         const hasCreatorData = c && c.works > 0;
         let A = '—', B = 0, C = 0, D = '0.0', E = 0, F = 0, G = '—', I = 0;
@@ -3096,13 +3097,13 @@
             <div class="page-label">✍️ 创作者报告</div>
             <div class="report-section creator" style="flex: 1;">
                 <div class="report-text">
-                    <span class="report-emoji">✍️</span> ${year}年，你开了 <span class="nowrap"><span class="report-highlight pink">${B}</span> 个坑</span>，写下了 <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${D}</span> 本</span>《朝花夕拾》！
+                    <span class="report-emoji">✍️</span> ${year}年，你开了 <span class="nowrap"><span class="report-highlight coral">${B}</span> 个坑</span>，写下了 <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${D}</span> 本</span>《朝花夕拾》！
                 </div>
                 
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
-                    <span class="report-emoji">💕</span> 你用情最深的cp是 <span class="report-highlight pink">${escapeHtml(A)}</span>，你为它写了 <span class="nowrap"><span class="report-highlight">${R}</span> 个</span>故事，<span class="nowrap"><span class="report-number">${S.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${T}</span> 本</span>《老人与海》
+                    <span class="report-emoji">💕</span> 你用情最深的cp是 <span class="report-highlight coral">${escapeHtml(A)}</span>，你为它写了 <span class="nowrap"><span class="report-highlight">${R}</span> 个</span>故事，<span class="nowrap"><span class="report-number">${S.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${T}</span> 本</span>《老人与海》
                 </div>
                 
                 <div class="report-divider"></div>
@@ -3115,13 +3116,13 @@
                 
                 ${U !== '—' ? `
                 <div class="report-text">
-                    <span class="report-emoji">🏆</span> 你最受欢迎的作品是《<span class="report-highlight pink">${escapeHtml(U)}</span>》，这个故事被翻开过 <span class="nowrap"><span class="report-number">${V.toLocaleString()}</span> 次</span>，${X > 0 ? `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人留下了Kudos</span>，收获了 <span class="nowrap"><span class="report-highlight">${X}</span> 条评论</span>` : `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人都很热爱你的作品，留下了Kudos</span>`}
+                    <span class="report-emoji">🏆</span> 你最受欢迎的作品是《<span class="report-highlight coral">${escapeHtml(U)}</span>》，这个故事被翻开过 <span class="nowrap"><span class="report-number">${V.toLocaleString()}</span> 次</span>，${X > 0 ? `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人留下了Kudos</span>，收获了 <span class="nowrap"><span class="report-highlight">${X}</span> 条评论</span>` : `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人都很热爱你的作品，留下了Kudos</span>`}
                 </div>
                 ` : ''}
                 
                 ${G !== '—' ? `
                 <div class="report-text">
-                    <span class="report-emoji">🥰</span> 最爱你的读者是 <span class="report-highlight green">${escapeHtml(G)}</span>，Ta 留下了 <span class="nowrap"><span class="report-highlight">${I}</span> 条评论</span>
+                    <span class="report-emoji">🥰</span> 最爱你的读者是 <span class="report-highlight chestnut">${escapeHtml(G)}</span>，Ta 留下了 <span class="nowrap"><span class="report-highlight">${I}</span> 条评论</span>
                 </div>
                 ` : ''}
                 
@@ -3141,26 +3142,26 @@
             <div class="page-label">📖 阅读者报告</div>
             <div class="report-section reader" style="flex: 1;">
                 <div class="report-text">
-                    <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight blue">${L}</span> 本</span>《红楼梦》
+                    <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight amber">${L}</span> 本</span>《红楼梦》
                 </div>
                 
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
-                    <span class="report-emoji">🚗</span> 你点击了 <span class="nowrap"><span class="report-number">${M.toLocaleString()}</span> 次</span><span style="font-weight:700; color:#000; font-size:1.1em;">"Yes, Continue"</span>！
+                    <span class="report-emoji">🚗</span> 你点击了 <span class="nowrap"><span class="report-number">${M.toLocaleString()}</span> 次</span><span style="font-weight:700; color:${THEME.ink}; font-size:1.1em;">"Yes, Continue"</span>！
                 </div>
                 
                 ${O !== '—' ? `
                 <div class="report-divider"></div>
                 <div class="report-text">
-                    <span class="report-emoji">💘</span> 你的年度cp是 <span class="report-highlight pink">${escapeHtml(O)}</span>，你参与了他们的故事 <span class="nowrap"><span class="report-number">${P}</span> 次</span>。现在，你还爱他们吗？
+                    <span class="report-emoji">💘</span> 你的年度cp是 <span class="report-highlight coral">${escapeHtml(O)}</span>，你参与了他们的故事 <span class="nowrap"><span class="report-number">${P}</span> 次</span>。现在，你还爱他们吗？
                 </div>
                 ` : ''}
                 
                 ${Y !== '—' ? `
                 <div class="report-divider"></div>
                 <div class="report-text">
-                    <span class="report-emoji">👩‍🏫</span> 今年你最爱的老师是 <span class="report-highlight green">${escapeHtml(Y)}</span>，你阅读了Ta的 <span class="nowrap"><span class="report-highlight">${Z}</span> 部</span>作品 <span class="nowrap"><span class="report-number">${AA}</span> 次</span>，你最爱的是Ta的《<span class="report-highlight pink">${escapeHtml(AB)}</span>》，反复观看了 <span class="nowrap"><span class="report-number">${AC}</span> 次</span>！
+                    <span class="report-emoji">👩‍🏫</span> 今年你最爱的老师是 <span class="report-highlight chestnut">${escapeHtml(Y)}</span>，你阅读了Ta的 <span class="nowrap"><span class="report-highlight">${Z}</span> 部</span>作品 <span class="nowrap"><span class="report-number">${AA}</span> 次</span>，你最爱的是Ta的《<span class="report-highlight coral">${escapeHtml(AB)}</span>》，反复观看了 <span class="nowrap"><span class="report-number">${AC}</span> 次</span>！
                 </div>
                 ` : ''}
                 
@@ -3183,26 +3184,26 @@
             <div class="page-label">📖 阅读者报告</div>
             <div class="report-section reader" style="flex: 1;">
                 <div class="report-text">
-                    <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight blue">${L}</span> 本</span>《红楼梦》
+                    <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight amber">${L}</span> 本</span>《红楼梦》
                 </div>
                 
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
-                    <span class="report-emoji">🚗</span> 你点击了 <span class="nowrap"><span class="report-number">${M.toLocaleString()}</span> 次</span><span style="font-weight:700; color:#000; font-size:1.1em;">"Yes, Continue"</span>！
+                    <span class="report-emoji">🚗</span> 你点击了 <span class="nowrap"><span class="report-number">${M.toLocaleString()}</span> 次</span><span style="font-weight:700; color:${THEME.ink}; font-size:1.1em;">"Yes, Continue"</span>！
                 </div>
                 
                 ${O !== '—' ? `
                 <div class="report-divider"></div>
                 <div class="report-text">
-                    <span class="report-emoji">💘</span> 你的年度cp是 <span class="report-highlight pink">${escapeHtml(O)}</span>，你参与了他们的故事 <span class="nowrap"><span class="report-number">${P}</span> 次</span>。现在，你还爱他们吗？
+                    <span class="report-emoji">💘</span> 你的年度cp是 <span class="report-highlight coral">${escapeHtml(O)}</span>，你参与了他们的故事 <span class="nowrap"><span class="report-number">${P}</span> 次</span>。现在，你还爱他们吗？
                 </div>
                 ` : ''}
                 
                 ${Y !== '—' ? `
                 <div class="report-divider"></div>
                 <div class="report-text">
-                    <span class="report-emoji">👩‍🏫</span> 今年你最爱的老师是 <span class="report-highlight green">${escapeHtml(Y)}</span>，你阅读了Ta的 <span class="nowrap"><span class="report-highlight">${Z}</span> 部</span>作品 <span class="nowrap"><span class="report-number">${AA}</span> 次</span>，你最爱的是Ta的《<span class="report-highlight pink">${escapeHtml(AB)}</span>》，反复观看了 <span class="nowrap"><span class="report-number">${AC}</span> 次</span>！
+                    <span class="report-emoji">👩‍🏫</span> 今年你最爱的老师是 <span class="report-highlight chestnut">${escapeHtml(Y)}</span>，你阅读了Ta的 <span class="nowrap"><span class="report-highlight">${Z}</span> 部</span>作品 <span class="nowrap"><span class="report-number">${AA}</span> 次</span>，你最爱的是Ta的《<span class="report-highlight coral">${escapeHtml(AB)}</span>》，反复观看了 <span class="nowrap"><span class="report-number">${AC}</span> 次</span>！
                 </div>
                 ` : ''}
                 
@@ -3436,15 +3437,15 @@
         
         const sortedYears = Object.keys(yearlyStats).sort((a, b) => b - a);
         const wrapper = document.getElementById('journey-wrapper');
-        wrapper.classList.toggle('year-selected', sortedYears.length > 0 && !yearlyStats['2025']);
+        wrapper.classList.toggle('year-selected', sortedYears.length > 0 && !yearlyStats[CONFIG.REPORT_YEAR]);
         
         if (sortedYears.length === 0) {
             exportBtn?.classList.remove('visible');
             document.getElementById('year-tabs').innerHTML = '';
             document.getElementById('year-content').innerHTML = `
-                <div class="empty-state" style="text-align:center;padding:40px;color:#666;">
+                <div class="empty-state" style="text-align:center;padding:40px;color:${THEME.muted};">
                     <div style="font-size:48px;margin-bottom:20px;">📭</div>
-                    <div style="font-size:18px;font-weight:600;margin-bottom:15px;color:#990000;">No Data Found</div>
+                    <div style="font-size:18px;font-weight:600;margin-bottom:15px;color:${THEME.accent};">No Data Found</div>
                     <div style="font-size:14px;line-height:1.6;max-width:400px;margin:0 auto;">
                         <p>We couldn't find any reading history or published works.</p>
                         <p style="margin-top:15px;"><strong>To enable history tracking:</strong></p>
@@ -3455,34 +3456,34 @@
             return;
         }
         
-        const has2025 = yearlyStats['2025'] !== undefined;
+        const hasAnnualReport = yearlyStats[CONFIG.REPORT_YEAR] !== undefined;
         
         const bannerEl = document.getElementById('annual-report-banner');
-        if (has2025 && bannerEl) {
-            bannerEl.innerHTML = `<div class="annual-report-tab active" data-year="annual-2025">✨ 2025 年度报告</div>`;
+        if (hasAnnualReport && bannerEl) {
+            bannerEl.innerHTML = `<div class="annual-report-tab active" data-year="annual-${CONFIG.REPORT_YEAR}">✨ ${CONFIG.REPORT_YEAR} 年度报告</div>`;
         } else if (bannerEl) {
             bannerEl.innerHTML = '';
         }
         
-        // Render year tabs (all years including 2025)
+        // Render year tabs (all available years)
         const tabsHtml = sortedYears.map((year, i) => 
-            `<div class="year-tab ${!has2025 && i === 0 ? 'active' : ''}" data-year="${year}">${year}</div>`
+            `<div class="year-tab ${!hasAnnualReport && i === 0 ? 'active' : ''}" data-year="${year}">${year}</div>`
         ).join('');
         document.getElementById('year-tabs').innerHTML = tabsHtml;
         
         const username = getLoggedInUsername() || '';
         
         let contentHtml = '';
-        if (has2025) {
-            contentHtml += renderConfirmationUI(2025);
-            contentHtml += renderAnnualReport(2025, username);
+        if (hasAnnualReport) {
+            contentHtml += renderConfirmationUI(CONFIG.REPORT_YEAR);
+            contentHtml += renderAnnualReport(CONFIG.REPORT_YEAR, username);
         }
         
         contentHtml += sortedYears.map((year, i) => {
             const stats = yearlyStats[year];
             const c = stats.creator;
             const r = stats.reader;
-            const isActive = !has2025 && i === 0;
+            const isActive = !hasAnnualReport && i === 0;
             
             const topWorks = [...c.topWorks]
                 .sort((a, b) => b.score - a.score)
@@ -3672,7 +3673,7 @@
                         // Re-initialize carousel
                         setTimeout(() => initCarouselSwipe(), 100);
                     } else {
-                        const confirmView = document.querySelector(`.report-confirm-view[data-year="confirm-2025"]`);
+                        const confirmView = document.querySelector(`.report-confirm-view[data-year="confirm-${CONFIG.REPORT_YEAR}"]`);
                         if (confirmView) {
                             confirmView.classList.add('active');
                             confirmView.style.display = 'block';
@@ -3717,7 +3718,7 @@
         const yesBtn = document.getElementById('confirm-yes-btn');
         const noBtn = document.getElementById('confirm-no-btn');
         
-        if (has2025 && header) {
+        if (hasAnnualReport && header) {
             header.classList.add('hidden');
             // Also hide year tabs when starting on annual report
             journeyWrapper?.classList.add('annual-report-active');
@@ -3771,7 +3772,7 @@
         view.classList.add('year-export');
         view.style.width = width + 'px';
         view.style.fontFamily = "'Segoe UI', system-ui, sans-serif";
-        view.style.color = '#111';
+        view.style.color = THEME.ink;
     }
 
     // ==================== UI CREATION ====================
@@ -4010,8 +4011,8 @@
                     return;
                 }
                 
-                // Capture with proper background (pink for annual report, white for others)
-                const bgColor = captureType === 'annual-report' ? '#fff5f5' : '#ffffff';
+                // Capture with proper background (cream for annual report, ivory for others)
+                const bgColor = captureType === 'annual-report' ? THEME.cream : THEME.paper;
                 const exportScale = isAnnualReport ? EXPORT_CONFIG.scale : (EXPORT_CONFIG.yearView.scale || 3);
                 const canvas = await window.html2canvas(targetEl, {
                     backgroundColor: bgColor,
@@ -4143,7 +4144,7 @@
                 
                 ctx.save();
                 ctx.font = '24px Arial, sans-serif';
-                ctx.fillStyle = 'rgba(153, 0, 0, 0.5)';
+                ctx.fillStyle = 'rgba(111, 65, 15, 0.72)';
                 ctx.textAlign = 'right';
                 ctx.textBaseline = 'bottom';
                 ctx.fillText(watermark, canvas.width - 20, canvas.height - 15);
@@ -4151,7 +4152,7 @@
                 
                 const year = document.querySelector('.year-tab.active')?.dataset?.year || 
                              document.querySelector('.annual-report-tab.active')?.dataset?.year?.replace('annual-', '') || 
-                             '2025';
+                             CONFIG.REPORT_YEAR;
                 
                 // Check if iOS
                 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || 
@@ -4194,15 +4195,15 @@
                                     body { 
                                         margin: 0; 
                                         padding: 20px;
-                                        background: linear-gradient(135deg, #fff5f5 0%, #ffe8e8 100%);
+                                        background: linear-gradient(135deg, ${THEME.cream} 0%, #ffdf9b 100%);
                                         min-height: 100vh;
                                         display: flex;
                                         flex-direction: column;
                                         align-items: center;
                                     }
                                     .tip {
-                                        background: #990000;
-                                        color: white;
+                                        background: ${THEME.honey};
+                                        color: ${THEME.ink};
                                         padding: 12px 20px;
                                         border-radius: 25px;
                                         margin-bottom: 20px;
@@ -4214,7 +4215,7 @@
                                         max-width: 100%;
                                         height: auto;
                                         border-radius: 12px;
-                                        box-shadow: 0 10px 40px rgba(0,0,0,0.2);
+                                        box-shadow: 0 10px 40px rgba(126, 73, 10, 0.2);
                                     }
                                 </style>
                             </head>
