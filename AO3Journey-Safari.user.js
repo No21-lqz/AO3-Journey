@@ -1824,6 +1824,13 @@
         .year-view .section-card:last-child {
             margin-bottom: 0 !important;
         }
+        .year-view .stat-label, .year-view .subsection-label {
+            text-transform: none;
+            letter-spacing: normal;
+        }
+        .year-view .list-item-value, .year-view .stat-value {
+            font-variant-numeric: tabular-nums;
+        }
         .year-view .stats-grid {
             grid-template-columns: repeat(2, minmax(0, 1fr));
             margin-bottom: 16px !important;
@@ -2414,11 +2421,12 @@
 
         const profile = location.origin + '/users/' + encodeURIComponent(username);
         const pageCounts = {};
+        const sectionNames = { works: '作品列表', inbox: '收件箱', readings: '阅读历史' };
         async function scanPages(section, start, end, parse, consume, reuseTail) {
             let total = 1;
             for (let page = 1; page <= total; page++) {
                 const result = await checkpoint(
-                    [section, page], 'Scanning ' + section + ' · page ' + page,
+                    [section, page], '正在扫描' + sectionNames[section] + ' · 第 ' + page + ' 页',
                     start + (end - start) * (page - 1) / total,
                     profile + '/' + section + '?page=' + page,
                     doc => ({ total: getTotalPages(doc), items: parse(doc, page) })
@@ -2447,7 +2455,7 @@
             }
             const url = location.origin + '/works/' + id;
             const work = await checkpoint(
-                ['work', id], 'Scanning work ' + (works.size + 1) + ' of ' + listings.size,
+                ['work', id], '正在扫描作品 · ' + (works.size + 1) + ' / ' + listings.size,
                 5 + 15 * works.size / listings.size, url, doc => readWork(doc, url)
             );
             works.set(id, { ...work, signature });
@@ -2848,11 +2856,11 @@
                 document.getElementById('journey-title').textContent = 'AO3 Journey';
             }
             if (!username) {
-                updateProgress('Please log in to AO3 first', 'Sign in and reopen Journey.', 0);
+                updateProgress('请先登录 AO3', '登录后重新打开报告。', 0);
                 return;
             }
-            document.getElementById('journey-title').textContent = 'AO3 Journey for ' + username;
-            updateProgress('Preparing scan...', 'Checking saved progress', 0);
+            document.getElementById('journey-title').textContent = username + ' 的 AO3 旅程';
+            updateProgress('准备扫描…', '正在检查已保存的进度', 0);
             db = await openScanDatabase(username);
             const revision = (await readState(db, 'revision')) || 0;
             const cache = await readState(db, 'cache');
@@ -3348,11 +3356,11 @@
             document.getElementById('year-content').innerHTML = `
                 <div class="empty-state" style="text-align:center;padding:40px;color:${THEME.muted};">
                     <div style="font-size:48px;margin-bottom:20px;">📭</div>
-                    <div style="font-size:18px;font-weight:600;margin-bottom:15px;color:${THEME.accent};">No Data Found</div>
+                    <div style="font-size:18px;font-weight:600;margin-bottom:15px;color:${THEME.accent};">暂无数据</div>
                     <div style="font-size:14px;line-height:1.6;max-width:400px;margin:0 auto;">
-                        <p>We couldn't find any reading history or published works.</p>
-                        <p style="margin-top:15px;"><strong>To enable history tracking:</strong></p>
-                        <p>Go to <strong>My Dashboard → Preferences → Misc</strong>, then click <strong>"Turn on History"</strong> to enable future tracking.</p>
+                        <p>还没有找到阅读记录或已发布的作品。</p>
+                        <p style="margin-top:15px;"><strong>如何开启阅读历史</strong></p>
+                        <p>在 AO3 的 <strong>My Dashboard → Preferences → Misc</strong> 中勾选 <strong>Turn on History</strong>，就能记录以后的阅读足迹。</p>
                     </div>
                 </div>
             `;
@@ -3370,7 +3378,7 @@
         
         // Render year tabs (all available years)
         const tabsHtml = sortedYears.map((year, i) => 
-            `<div class="year-tab ${!hasAnnualReport && i === 0 ? 'active' : ''}" data-year="${year}">${year}</div>`
+            `<div class="year-tab ${!hasAnnualReport && i === 0 ? 'active' : ''}" data-year="${year}">${year} 年</div>`
         ).join('');
         document.getElementById('year-tabs').innerHTML = tabsHtml;
         
@@ -3408,22 +3416,22 @@
             const hasReaderData = r.fics > 0;
             
             return `
-                <div class="year-view ${isActive ? 'active' : ''}" data-year="${year}">
+                <div lang="zh-CN" class="year-view ${isActive ? 'active' : ''}" data-year="${year}">
                     ${hasCreatorData ? `
                     <div class="section-card creator">
                         <h3 class="section-title">✍️ ${username ? escapeHtml(username) + ' 的 ' : ''}${year} 年创作足迹</h3>
                         
                         <div class="stats-grid">
                             <div class="stat-box">
-                                <div class="stat-label">创作或更新作品</div>
-                                <div class="stat-value">${c.works}</div>
+                                <div class="stat-label">创作或更新的作品</div>
+                                <div class="stat-value">${c.works.toLocaleString()}</div>
                             </div>
                             <div class="stat-box">
                                 <div class="stat-label">创作字数</div>
                                 <div class="stat-value">${c.words.toLocaleString()}</div>
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">收到的 Kudos</div>
+                                <div class="stat-label">收到的赞</div>
                                 <div class="stat-value">${c.kudos.toLocaleString()}</div>
                             </div>
                             <div class="stat-box">
@@ -3436,7 +3444,7 @@
                         ${topWorks.length > 0 ? topWorks.map(w => `
                             <div class="list-item">
                                 <a href="${w.url}" class="work-link list-item-title" target="_blank">${escapeHtml(w.title)}</a>
-                                <span class="list-item-value">❤️${w.kudos} 💬${w.comments}</span>
+                                <span class="list-item-value">❤️ ${w.kudos.toLocaleString()}　💬 ${w.comments.toLocaleString()}</span>
                             </div>
                         `).join('') : '<div class="empty-state">暂无作品</div>'}
                         
@@ -3460,20 +3468,20 @@
                             return sorted.map(([name, stats]) => `
                                 <div class="list-item">
                                     <span class="list-item-title">${escapeHtml(name)}</span>
-                                    <span class="list-item-value">💬${stats.comments} | ❤️${stats.kudos}</span>
+                                    <span class="list-item-value">💬 ${stats.comments.toLocaleString()}　❤️ ${stats.kudos.toLocaleString()}</span>
                                 </div>
                             `).join('');
                         })()}
                         ` : ''}
                         
-                        <div class="subsection-label">🎭 最常出没的圈子</div>
+                        <div class="subsection-label">🎭 写得最多的圈子</div>
                         ${renderTopItems(c.fandoms, 3, v => v.toLocaleString() + ' 字')}
                         
-                        <div class="subsection-label">💑 最爱的 CP</div>
+                        <div class="subsection-label">💑 写得最多的 CP</div>
                         ${renderTopItems(c.relationships, 3, v => v.toLocaleString() + ' 字')}
                         
                         <div class="subsection-label">🏷️ 常用标签</div>
-                        ${renderTopItems(c.tags, 5)}
+                        ${renderTopItems(c.tags, 5, v => v.toLocaleString() + ' 篇')}
                     </div>
                     ` : ''}
                     
@@ -3491,37 +3499,37 @@
                                 <div class="stat-value">${r.words.toLocaleString()}</div>
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">点击「继续」次数</div>
+                                <div class="stat-label">“Yes, Continue” 次数</div>
                                 <div class="stat-value">${r.matureClicks.toLocaleString()}</div>
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">总访问次数</div>
+                                <div class="stat-label">作品访问次数</div>
                                 <div class="stat-value">${Object.values(r.workVisits).reduce((sum, w) => sum + w.visits, 0).toLocaleString()}</div>
                             </div>
                         </div>
                         
-                        <div class="subsection-label">🎭 最常出没的圈子</div>
-                        ${renderTopItems(r.fandoms, 3)}
+                        <div class="subsection-label">🎭 读得最多的圈子</div>
+                        ${renderTopItems(r.fandoms, 3, v => v.toLocaleString() + ' 篇')}
                         
-                        <div class="subsection-label">💑 最爱的 CP</div>
-                        ${renderTopItems(r.relationships, 3)}
+                        <div class="subsection-label">💑 读得最多的 CP</div>
+                        ${renderTopItems(r.relationships, 3, v => v.toLocaleString() + ' 篇')}
                         
                         <div class="subsection-label">👀 反复翻开的故事</div>
                         ${topRevisited.length > 0 ? topRevisited.map(data => `
                             <div class="list-item">
                                 <a href="${data.url}" class="work-link list-item-title" target="_blank">${escapeHtml(data.title)}</a>
-                                <span class="list-item-value">${data.visits} 次</span>
+                                <span class="list-item-value">${data.visits.toLocaleString()} 次</span>
                             </div>
                         `).join('') : '<div class="empty-state">暂无阅读记录</div>'}
                         
                         <div class="subsection-label">🏷️ 偏爱的梗</div>
-                        ${renderTopItems(r.tags, 5)}
+                        ${renderTopItems(r.tags, 5, v => v.toLocaleString() + ' 篇')}
                     </div>
                     ` : ''}
                     
                     ${!hasCreatorData && !hasReaderData ? `
                     <div class="section-card">
-                        <div class="empty-state" style="text-align:center;padding:20px;">No activity recorded for ${year}</div>
+                        <div class="empty-state" style="text-align:center;padding:20px;">${year} 年暂无创作或阅读记录</div>
                     </div>
                     ` : ''}
                 </div>
@@ -3732,7 +3740,7 @@
         clonedDoc.body.appendChild(view);
         view.classList.add('year-export');
         view.style.width = width + 'px';
-        view.style.fontFamily = "'Segoe UI', system-ui, sans-serif";
+        view.style.fontFamily = "'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif";
         view.style.color = THEME.ink;
     }
 
@@ -3758,9 +3766,9 @@
                         <h2 id="journey-title">AO3 Journey</h2>
                     </div>
                     <div id="journey-header-buttons">
-                        <button id="refresh-journey">🔄 Refresh</button>
-                        <button id="export-journey">📷 Export</button>
-                        <button id="close-journey">✕ Close</button>
+                        <button id="refresh-journey" title="重新扫描所有年份">🔄 刷新</button>
+                        <button id="export-journey">📷 导出</button>
+                        <button id="close-journey">✕ 关闭</button>
                     </div>
                     <div><span id="journey-sync" role="status"></span><span id="journey-sync-step"></span></div>
                     <div id="annual-report-banner"></div>
@@ -3770,7 +3778,7 @@
                 <div id="journey-content">
                     <div id="progress-view">
                         <div id="progress-title">正在创建你的AO3年度报告<span class="dots"></span></div>
-                        <div id="progress-status">Initializing...</div>
+                        <div id="progress-status">正在准备…</div>
                         <div id="progress-bar-container">
                             <div id="progress-bar"></div>
                         </div>
@@ -4217,7 +4225,7 @@
                 wrapper?.classList.remove('export-mode');
                 
                 exportBtn.disabled = false;
-                exportBtn.textContent = '📷 Export';
+                exportBtn.textContent = '📷 导出';
                 exportInProgress = false;
             }
         };
