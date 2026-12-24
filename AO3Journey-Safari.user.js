@@ -1862,6 +1862,14 @@
             padding: 0 !important;
         }
 
+        /* Let the year cards sit directly on the overlay on laptops and desktops. */
+        @media (min-width: 601px) and (any-pointer: fine) {
+            #journey-wrapper.year-selected {
+                background: transparent;
+                box-shadow: none;
+            }
+        }
+
         /* Keep the numbered tabs and their cards on the same inset. */
         #journey-wrapper.year-selected #journey-header {
             padding-bottom: 0;
