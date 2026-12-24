@@ -16,10 +16,10 @@
     // ==================== CONFIGURATION ====================
     // Keep screen styles and the solid colors used by html2canvas in sync.
     const THEME = {
-        cream: '#fff5cb',
-        paper: '#fffdf2',
-        peach: '#ffeedb',
-        butter: '#fff6cf',
+        cream: '#fff9e5',
+        paper: '#fffefa',
+        peach: '#fff2e5',
+        butter: '#fff9e3',
         honey: '#ffdc80',
         orange: '#f47a35',
         gold: '#e6a126',
@@ -95,7 +95,7 @@
             left: 0;
             width: 100vw;
             height: 100vh;
-            background: radial-gradient(ellipse at center, ${THEME.paper} 10%, ${THEME.cream} 74%, #ffe4a9 100%);
+            background: radial-gradient(ellipse at center, ${THEME.paper} 10%, ${THEME.cream} 74%, #ffefc8 100%);
             z-index: 1000000;
             display: none;
             flex-direction: column;
@@ -551,7 +551,7 @@
         }
         
         .annual-report-container {
-            background: linear-gradient(160deg, #fff9df, ${THEME.cream} 40%, #ffe6b8 100%);
+            background: linear-gradient(160deg, #fffdf4, ${THEME.cream} 40%, #fff2d5 100%);
             padding: 15px 15px 10px 15px;
             position: relative;
             overflow: hidden;
@@ -2539,25 +2539,42 @@
             AC = topAuthor[1].topWorkVisits || 0; // Views of that work
         }
         
-        // Build Page 1 content (Creator or Reader if no creator)
-        const page1Content = hasCreatorData ? `
+        // These details come from the existing snapshot. No extra AO3 requests.
+        const fandoms = Object.entries(c.fandoms || {});
+        const topFandom = fandoms.sort((a, b) => b[1] - a[1])[0];
+        let rereadWorks = 0, extraVisits = 0;
+        for (const work of Object.values(r.workVisits)) {
+            if (work.visits > 1) {
+                rereadWorks++;
+                extraVisits += work.visits - 1;
+            }
+        }
+
+        const creatorContent = hasCreatorData ? `
             <div class="page-label">✍️ Creator Report</div>
             <div class="report-section creator" style="flex: 1;">
                 <div class="report-text">
                     <span class="report-emoji">✍️</span> In ${year}, you created <span class="nowrap"><span class="report-highlight coral">${B}</span> works</span> and wrote <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> words</span>!
                 </div>
                 
+                ${topFandom && topFandom[1] > 0 ? `
+                <div class="report-text">
+                    <span class="report-emoji">🖋️</span> Your biggest fandom by word count was <span class="report-highlight coral">${escapeHtml(topFandom[0])}</span>. You added <span class="nowrap"><span class="report-number">${topFandom[1].toLocaleString()}</span> words</span> to its world.
+                </div>
+                ` : ''}
+                ${A !== '—' ? `
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
                     <span class="report-emoji">💕</span> Your most beloved ship is <span class="report-highlight coral">${escapeHtml(A)}</span>. You wrote <span class="nowrap"><span class="report-highlight">${R}</span> stories</span> for them, totaling <span class="nowrap"><span class="report-number">${S.toLocaleString()}</span> words</span>!
                 </div>
+                ` : ''}
                 
                 ${(E > 0 || F > 0) ? `
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
-                    <span class="report-emoji">❤️</span> ${F > 0 
+                    <span class="report-emoji">❤️</span> ${F > 0
                         ? `You received <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> kudos</span> and <span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> comments</span>!`
                         : `You received <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> kudos</span>!`}
                 </div>
@@ -2589,13 +2606,21 @@
                 <div class="report-blessing">May you always love, always be free</div>
                 <div class="report-decoration-end">🌸</div>
             </div>
-        ` : `
+        ` : '';
+
+        // Use the same reader card on its own or as the second page.
+        const readerContent = `
             <div class="page-label">📖 Reader Report</div>
             <div class="report-section reader" style="flex: 1;">
                 <div class="report-text">
                     <span class="report-emoji">📚</span> In ${year}, you read <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> works</span> totaling <span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> words</span>!
                 </div>
                 
+                ${rereadWorks ? `
+                <div class="report-text">
+                    <span class="report-emoji">🔖</span> You came back to <span class="nowrap"><span class="report-highlight">${rereadWorks.toLocaleString()}</span> ${rereadWorks === 1 ? 'story' : 'stories'}</span> for <span class="nowrap"><span class="report-number">${extraVisits.toLocaleString()}</span> more ${extraVisits === 1 ? 'visit' : 'visits'}</span>.
+                </div>
+                ` : ''}
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
@@ -2630,48 +2655,6 @@
             </div>
         `;
         
-        // Build Page 2 content (Reader if has creator, or empty)
-        const page2Content = hasCreatorData ? `
-            <div class="page-label">📖 Reader Report</div>
-            <div class="report-section reader" style="flex: 1;">
-                <div class="report-text">
-                    <span class="report-emoji">📚</span> In ${year}, you read <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> works</span> totaling <span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> words</span>!
-                </div>
-                
-                <div class="report-divider"></div>
-                
-                <div class="report-text">
-                    <span class="report-emoji">🚗</span> You clicked <span style="font-weight:700; color:${THEME.ink}; font-size:1.1em;">"Yes, Continue"</span> <span class="nowrap"><span class="report-number">${M.toLocaleString()}</span> times</span>${M >= 600 ? ` — enough to fill <span class="nowrap"><span class="report-highlight">${N}</span> parking lots</span>!` : `!`}
-                </div>
-                
-                ${O !== '—' ? `
-                <div class="report-divider"></div>
-                <div class="report-text" style="font-size: 18px;">
-                    <span class="report-emoji">💘</span> Your ship of the year is <span class="report-highlight coral">${escapeHtml(O)}</span> — you read their stories <span class="nowrap"><span class="report-number">${P}</span> times</span>. Do you still love them?
-                </div>
-                ` : ''}
-                
-                ${Y !== '—' ? `
-                <div class="report-divider"></div>
-                <div class="report-text">
-                    <span class="report-emoji">👩‍🏫</span> Your favorite author is <span class="report-highlight chestnut">${escapeHtml(Y)}</span> — you read their <span class="nowrap"><span class="report-highlight">${Z}</span> works</span> a total of <span class="nowrap"><span class="report-number">${AA}</span> times</span>. Your favorite is "<span class="report-highlight coral">${escapeHtml(AB)}</span>", which you revisited <span class="nowrap"><span class="report-number">${AC}</span> times</span>!
-                </div>
-                ` : ''}
-                
-                <div class="report-divider"></div>
-                
-                <div class="report-text" style="text-align: center; font-size: 17px;">
-                    <span class="report-emoji">💪</span> Reading is self-care! Keep feeding your soul! <span class="report-emoji">💪</span>
-                </div>
-            </div>
-            <div class="report-footer" style="margin-top: auto;">
-                <div class="report-decoration">✦ ✦ ✦</div>
-                <div class="report-quote">Keep writing fanfic until you're 80!</div>
-                <div class="report-blessing">May you always love, always be free</div>
-                <div class="report-decoration-end">🌸</div>
-            </div>
-        ` : '';
-        
         // Determine if we need 2 pages
         const hasTwoPages = hasCreatorData;
         
@@ -2699,11 +2682,11 @@
                         <div class="report-carousel" data-pages="${hasTwoPages ? 2 : 1}">
                         <div class="report-carousel-track">
                             <div class="report-page" data-page="1">
-                                ${page1Content}
+                                ${hasCreatorData ? creatorContent : readerContent}
                             </div>
                             ${hasTwoPages ? `
                             <div class="report-page" data-page="2">
-                                ${page2Content}
+                                ${readerContent}
                             </div>
                             ` : ''}
                         </div>
@@ -3376,7 +3359,7 @@
             
             /* Fix text layout consistency for export */
             .report-text {
-                word-break: keep-all !important;
+                word-break: normal !important;
                 overflow-wrap: break-word !important;
                 white-space: normal !important;
                 line-height: 1.8 !important;
@@ -3391,9 +3374,9 @@
                 text-rendering: geometricPrecision !important;
             }
             
-            /* Prevent book title brackets from breaking */
+            /* Prefer wrapping at word boundaries in titles. */
             .report-text .report-highlight.coral {
-                word-break: break-all !important;
+                word-break: normal !important;
             }
             
             .report-section {
@@ -3737,7 +3720,6 @@
                 backgroundColor: bgColor,
                 scale: exportScale, // Higher scale for year view for sharper export
                 width: width,
-                height: height,
                 useCORS: true,
                 allowTaint: true,
                 logging: CONFIG.DEBUG_MODE,
@@ -3764,14 +3746,6 @@
                         clonedWrapper.classList.add('export-mode');
                         }
                         
-                    // Get original element widths before cloning affects layout
-                    const originalPage = document.querySelector('.report-page');
-                    const originalSection = document.querySelector('.report-section');
-                    const originalText = document.querySelector('.report-text');
-                    const pageWidth = originalPage ? originalPage.offsetWidth : width;
-                    const sectionWidth = originalSection ? originalSection.offsetWidth : (width - 20);
-                    const textWidth = originalText ? originalText.offsetWidth : (sectionWidth - 20);
-                    
                     // Determine which page is currently visible (check active dot)
                     const activeDot = document.querySelector('.page-dot.active');
                     const currentPageNum = activeDot ? activeDot.dataset.page : '1';
@@ -3787,39 +3761,6 @@
                     if (clonedDoc.querySelectorAll('.report-page.export-active').length === 0 && clonedPages.length > 0) {
                         clonedPages[0].classList.add('export-active');
                         }
-                        
-                    // Fix text layout - ensure container has same width as original
-                    const clonedContainer = clonedDoc.querySelector('.annual-report-container');
-                    if (clonedContainer) {
-                        clonedContainer.style.width = width + 'px';
-                        clonedContainer.style.maxWidth = width + 'px';
-                        clonedContainer.style.minWidth = width + 'px';
-                        clonedContainer.style.boxSizing = 'border-box';
-                    }
-                        
-                    // Also fix report-page and report-section widths with EXACT pixel values
-                    clonedDoc.querySelectorAll('.report-page').forEach(el => {
-                        el.style.width = pageWidth + 'px';
-                        el.style.maxWidth = pageWidth + 'px';
-                        el.style.minWidth = pageWidth + 'px';
-                        el.style.boxSizing = 'border-box';
-                        });
-                    
-                    clonedDoc.querySelectorAll('.report-section').forEach(el => {
-                        el.style.width = sectionWidth + 'px';
-                        el.style.maxWidth = sectionWidth + 'px';
-                        el.style.boxSizing = 'border-box';
-                        });
-                    
-                    // Fix report-text elements to prevent text reflow - use EXACT pixel widths
-                    clonedDoc.querySelectorAll('.report-text').forEach(el => {
-                        el.style.wordBreak = 'keep-all';
-                        el.style.overflowWrap = 'break-word';
-                        el.style.whiteSpace = 'normal';
-                        el.style.width = textWidth + 'px';
-                        el.style.maxWidth = textWidth + 'px';
-                        el.style.boxSizing = 'border-box';
-                        });
                         
                     // AGGRESSIVE CLEANUP: Remove ALL gradient backgrounds
                     // This prevents the createPattern error from ANY element
@@ -3940,6 +3881,7 @@
                         el.style.position = 'static';
                     });
                 
+                    fitAnnualExport(clonedDoc);
                     debugLog('Cloned document prepared for export');
                 }
             });
@@ -3975,6 +3917,64 @@
                 exportBtn.disabled = false;
                 exportBtn.textContent = '📷 Export';
             }
+    }
+
+    // Measure the active card at the PNG width, independently of the device.
+    // Let unusually long titles extend the canvas rather than clip the footer.
+    function fitAnnualExport(doc) {
+        const root = doc.querySelector('.annual-report-container');
+        const page = root?.querySelector('.report-page.export-active');
+        const card = page?.querySelector('.report-section');
+        if (!card) return;
+
+        const { width, height } = EXPORT_CONFIG.annualReport;
+        const set = (el, key, value) => el.style.setProperty(key, value, 'important');
+        root.style.cssText += `
+            width: ${width}px !important; min-width: ${width}px !important;
+            max-width: ${width}px !important; height: auto !important;
+            min-height: ${height}px !important; flex: none !important;
+            padding: 32px 12px 22px !important; justify-content: space-between !important;
+        `;
+        const header = root.querySelector('.report-header');
+        const footer = root.querySelector(':scope > .report-footer');
+        const carousel = root.querySelector('.report-carousel');
+        set(header, 'margin', '0');
+        set(header.querySelector('.years-badge'), 'margin-bottom', '0');
+        if (footer) set(footer, 'margin', '0');
+        for (const el of [carousel, page, card]) {
+            set(el, 'width', '100%');
+            set(el, 'box-sizing', 'border-box');
+            set(el, 'flex', 'none');
+        }
+        set(carousel, 'margin', '0');
+        set(page, 'padding', '0 10px');
+        set(page.querySelector('.page-label'), 'margin', '12px 0 10px');
+        set(card, 'margin', '0 0 12px');
+        set(card, 'padding', '14px 16px');
+        const rows = card.querySelectorAll('.report-text');
+        const dividers = card.querySelectorAll('.report-divider');
+        for (const row of rows) {
+            set(row, 'word-break', 'normal');
+            set(row, 'overflow-wrap', 'anywhere');
+            set(row, 'box-sizing', 'border-box');
+            if (row === card.lastElementChild) {
+                set(row, 'text-align', 'center');
+                set(row, 'padding-left', '0');
+                set(row, 'text-indent', '0');
+            }
+        }
+
+        // Use the largest readable setting that keeps the standard 1242 × 1660 image.
+        for (let size = 19; size >= 15; size -= 0.5) {
+            const gap = size - 11;
+            for (const row of rows) {
+                set(row, 'font-size', size + 'px');
+                set(row, 'line-height', size >= 17.5 ? '1.55' : '1.45');
+                set(row, 'margin-bottom', row === card.lastElementChild ? '0' : gap + 'px');
+            }
+            for (const line of dividers) set(line, 'margin', gap + 'px 0');
+            if (root.offsetHeight <= height) break;
+        }
     }
 
     // Let html2canvas derive the height from the final layout in its iframe.

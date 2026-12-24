@@ -16,10 +16,10 @@
     // ==================== CONFIGURATION ====================
     // Keep screen styles and the solid colors used by html2canvas in sync.
     const THEME = {
-        cream: '#fff5cb',
-        paper: '#fffdf2',
-        peach: '#ffeedb',
-        butter: '#fff6cf',
+        cream: '#fff9e5',
+        paper: '#fffefa',
+        peach: '#fff2e5',
+        butter: '#fff9e3',
         honey: '#ffdc80',
         orange: '#f47a35',
         gold: '#e6a126',
@@ -95,7 +95,7 @@
             left: 0;
             width: 100vw;
             height: 100vh;
-            background: radial-gradient(ellipse at center, ${THEME.paper} 10%, ${THEME.cream} 74%, #ffe4a9 100%);
+            background: radial-gradient(ellipse at center, ${THEME.paper} 10%, ${THEME.cream} 74%, #ffefc8 100%);
             z-index: 1000000;
             display: none;
             flex-direction: column;
@@ -528,7 +528,7 @@
         
         .annual-report-view {
             display: none;
-            font-family: 'Noto Serif SC', 'KaiTi', 'STKaiti', '楷体', serif !important;
+            font-family: 'Noto Serif SC', 'Noto Serif CJK SC', 'KaiTi', 'STKaiti', '楷体', serif !important;
             padding: 0 !important;
             margin: 0 !important;
             width: 100% !important;
@@ -551,7 +551,7 @@
         }
         
         .annual-report-container {
-            background: linear-gradient(160deg, #fff9df, ${THEME.cream} 40%, #ffe6b8 100%);
+            background: linear-gradient(160deg, #fffdf4, ${THEME.cream} 40%, #fff2d5 100%);
             padding: 15px 15px 10px 15px;
             position: relative;
             overflow: hidden;
@@ -2404,7 +2404,7 @@
             .slice(0, limit);
         
         if (sorted.length === 0) {
-            return '<div class="empty-state">No data yet</div>';
+            return '<div class="empty-state">暂无数据</div>';
         }
         
         return sorted.map(([name, value]) => {
@@ -2420,12 +2420,6 @@
         const div = document.createElement('div');
         div.textContent = text;
         return div.innerHTML;
-    }
-
-    function formatWords(num) {
-        if (num >= 1000000) return (num / 1000000).toFixed(1) + 'M';
-        if (num >= 1000) return (num / 1000).toFixed(1) + 'k';
-        return num.toString();
     }
 
     /**
@@ -2539,41 +2533,58 @@
             AC = topAuthor[1].topWorkVisits || 0; // Views of that work
         }
         
-        // Build Page 1 content (Creator or Reader if no creator)
-        const page1Content = hasCreatorData ? `
+        // These details come from the existing snapshot. No extra AO3 requests.
+        const fandoms = Object.entries(c.fandoms || {});
+        const topFandom = fandoms.sort((a, b) => b[1] - a[1])[0];
+        let rereadWorks = 0, extraVisits = 0;
+        for (const work of Object.values(r.workVisits)) {
+            if (work.visits > 1) {
+                rereadWorks++;
+                extraVisits += work.visits - 1;
+            }
+        }
+
+        const creatorContent = hasCreatorData ? `
             <div class="page-label">✍️ 创作者报告</div>
             <div class="report-section creator" style="flex: 1;">
                 <div class="report-text">
-                    <span class="report-emoji">✍️</span> ${year}年，你开了 <span class="nowrap"><span class="report-highlight coral">${B}</span> 个坑</span>，写下了 <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${D}</span> 本</span>《朝花夕拾》！
+                    <span class="report-emoji">✍️</span> ${year}年，你开了 <span class="nowrap"><span class="report-highlight coral">${B}</span> 个坑</span>，写下了 <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> 字</span>。把这些字装订起来，大约有 <span class="nowrap"><span class="report-highlight">${D}</span> 本《朝花夕拾》</span>那么厚！
                 </div>
                 
+                ${topFandom && topFandom[1] > 0 ? `
+                <div class="report-text">
+                    <span class="report-emoji">🖋️</span> ${fandoms.length > 1 ? `你在 <span class="nowrap"><span class="report-highlight">${fandoms.length}</span> 个圈子</span>里产过粮，其中写得最多的是` : '这一年，你把笔下的故事都留给了'}<span class="report-highlight coral${topFandom[0].length <= 8 ? ' nowrap' : ''}">《${escapeHtml(topFandom[0])}》</span>。
+                </div>
+                ` : ''}
+                ${A !== '—' ? `
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
-                    <span class="report-emoji">💕</span> 你用情最深的cp是 <span class="report-highlight coral">${escapeHtml(A)}</span>，你为它写了 <span class="nowrap"><span class="report-highlight">${R}</span> 个</span>故事，<span class="nowrap"><span class="report-number">${S.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${T}</span> 本</span>《老人与海》
+                    <span class="report-emoji">💕</span> 你用情最深的 CP 是 <span class="report-highlight coral">${escapeHtml(A)}</span>。你为他们写了约 <span class="nowrap"><span class="report-highlight">${R}</span> 个</span>故事，<span class="nowrap"><span class="report-number">${S.toLocaleString()}</span> 字</span>，约等于 <span class="nowrap"><span class="report-highlight">${T}</span> 本</span>《老人与海》。
                 </div>
+                ` : ''}
                 
                 ${(E > 0 || F > 0) ? `
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
-                    <span class="report-emoji">❤️</span> ${F > 0 
-                        ? `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个Kudos</span>，<span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> 条评论</span>`
-                        : `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个Kudos</span>`}
+                    <span class="report-emoji">❤️</span> ${F > 0
+                        ? `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个 Kudos</span>，<span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> 条评论</span>`
+                        : `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个 Kudos</span>`}
                 </div>
                 ` : ''}
                 
                 ${U !== '—' ? `
                 <div class="report-text">
-                    <span class="report-emoji">🏆</span> 你最受欢迎的作品是《<span class="report-highlight coral">${escapeHtml(U)}</span>》，这个故事被翻开过 <span class="nowrap"><span class="report-number">${V.toLocaleString()}</span> 次</span>，${X > 0
-                        ? `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人留下了Kudos</span>，收获了 <span class="nowrap"><span class="report-highlight">${X}</span> 条评论</span>`
-                        : `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人都很热爱你的作品，留下了Kudos</span>`}
+                    <span class="report-emoji">🏆</span> 你最受欢迎的作品是<span class="report-highlight coral">《${escapeHtml(U)}》</span>，被翻开了 <span class="nowrap"><span class="report-number">${V.toLocaleString()}</span> 次</span>，${X > 0
+                        ? `<span class="nowrap">有 <span class="report-highlight">${W}</span> 人留下了 Kudos</span>，收获了 <span class="nowrap"><span class="report-highlight">${X}</span> 条评论</span>`
+                        : `<span class="nowrap">有 <span class="report-highlight">${W}</span> 人留下了 Kudos</span>`}
                 </div>
                 ` : ''}
                 
                 ${G !== '—' ? `
                 <div class="report-text">
-                    <span class="report-emoji">🥰</span> 最爱你的读者是 <span class="report-highlight chestnut">${escapeHtml(G)}</span>，Ta 留下了 <span class="nowrap"><span class="report-highlight">${I}</span> 条评论</span>
+                    <span class="report-emoji">🥰</span> 给你留言最多的是 <span class="report-highlight chestnut">${escapeHtml(G)}</span>，一共写了 <span class="nowrap"><span class="report-highlight">${I}</span> 条评论</span>。
                 </div>
                 ` : ''}
                 
@@ -2589,30 +2600,38 @@
                 <div class="report-blessing">愿你永远热爱，永远自由</div>
                 <div class="report-decoration-end">🌸</div>
             </div>
-        ` : `
+        ` : '';
+
+        // Use the same reader card on its own or as the second page.
+        const readerContent = `
             <div class="page-label">📖 阅读者报告</div>
             <div class="report-section reader" style="flex: 1;">
                 <div class="report-text">
-                    <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight amber">${L}</span> 本</span>《红楼梦》
+                    <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>。摞在一起，约有 <span class="nowrap"><span class="report-highlight amber">${L}</span> 本《红楼梦》</span>那么厚。
                 </div>
                 
+                ${rereadWorks ? `
+                <div class="report-text">
+                    <span class="report-emoji">🔖</span> 有 <span class="nowrap"><span class="report-highlight">${rereadWorks.toLocaleString()}</span> 篇</span>故事，你读过不止一遍。除去初见，还有 <span class="nowrap"><span class="report-number">${extraVisits.toLocaleString()}</span> 次</span>重逢。
+                </div>
+                ` : ''}
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
-                    <span class="report-emoji">🚗</span> 你点击了 <span class="nowrap"><span class="report-number">${M.toLocaleString()}</span> 次</span><span style="font-weight:700; color:${THEME.ink}; font-size:1.1em;">"Yes, Continue"</span>${M >= 600 ? `，足够填满 <span class="nowrap"><span class="report-highlight">${N}</span> 个</span>上海浦东停车场！` : `！`}
+                    <span class="report-emoji">🚗</span> 你点击了 <span class="nowrap"><span class="report-number">${M.toLocaleString()}</span> 次</span> <span style="font-weight:700; color:${THEME.ink}; font-size:1.1em;">“Yes, Continue”</span>${M >= 600 ? `，足够填满 <span class="nowrap"><span class="report-highlight">${N}</span> 个</span>上海浦东停车场！` : `！`}
                 </div>
                 
                 ${O !== '—' ? `
                 <div class="report-divider"></div>
                 <div class="report-text" style="font-size: 18px;">
-                    <span class="report-emoji">💘</span> 你的年度cp是 <span class="report-highlight coral">${escapeHtml(O)}</span>，你参与了他们的故事 <span class="nowrap"><span class="report-number">${P}</span> 次</span>。现在，你还爱他们吗？
+                    <span class="report-emoji">💘</span> 你的年度 CP 是 <span class="report-highlight coral">${escapeHtml(O)}</span>，你读了 <span class="nowrap"><span class="report-number">${P}</span> 篇</span>他们的故事。现在，你还爱他们吗？
                 </div>
                 ` : ''}
                 
                 ${Y !== '—' ? `
                 <div class="report-divider"></div>
                 <div class="report-text">
-                    <span class="report-emoji">👩‍🏫</span> 今年你最爱的老师是 <span class="report-highlight chestnut">${escapeHtml(Y)}</span>，你阅读了Ta的 <span class="nowrap"><span class="report-highlight">${Z}</span> 部</span>作品 <span class="nowrap"><span class="report-number">${AA}</span> 次</span>，你最爱的是Ta的《<span class="report-highlight coral">${escapeHtml(AB)}</span>》，反复观看了 <span class="nowrap"><span class="report-number">${AC}</span> 次</span>！
+                    <span class="report-emoji">👩‍🏫</span> 今年，你最常去 <span class="report-highlight chestnut">${escapeHtml(Y)}</span> 老师家串门。老师的 <span class="nowrap"><span class="report-highlight">${Z}</span> 篇</span>作品，你读了 <span class="nowrap"><span class="report-number">${AA}</span> 次</span>。其中<span class="report-highlight coral">《${escapeHtml(AB)}》</span>就被你翻开了 <span class="nowrap"><span class="report-number">${AC}</span> 次</span>！
                 </div>
                 ` : ''}
                 
@@ -2629,48 +2648,6 @@
                 <div class="report-decoration-end">🌸</div>
             </div>
         `;
-        
-        // Build Page 2 content (Reader if has creator, or empty)
-        const page2Content = hasCreatorData ? `
-            <div class="page-label">📖 阅读者报告</div>
-            <div class="report-section reader" style="flex: 1;">
-                <div class="report-text">
-                    <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight amber">${L}</span> 本</span>《红楼梦》
-                </div>
-                
-                <div class="report-divider"></div>
-                
-                <div class="report-text">
-                    <span class="report-emoji">🚗</span> 你点击了 <span class="nowrap"><span class="report-number">${M.toLocaleString()}</span> 次</span><span style="font-weight:700; color:${THEME.ink}; font-size:1.1em;">"Yes, Continue"</span>${M >= 600 ? `，足够填满 <span class="nowrap"><span class="report-highlight">${N}</span> 个</span>上海浦东停车场！` : `！`}
-                </div>
-                
-                ${O !== '—' ? `
-                <div class="report-divider"></div>
-                <div class="report-text" style="font-size: 18px;">
-                    <span class="report-emoji">💘</span> 你的年度cp是 <span class="report-highlight coral">${escapeHtml(O)}</span>，你参与了他们的故事 <span class="nowrap"><span class="report-number">${P}</span> 次</span>。现在，你还爱他们吗？
-                </div>
-                ` : ''}
-                
-                ${Y !== '—' ? `
-                <div class="report-divider"></div>
-                <div class="report-text">
-                    <span class="report-emoji">👩‍🏫</span> 今年你最爱的老师是 <span class="report-highlight chestnut">${escapeHtml(Y)}</span>，你阅读了Ta的 <span class="nowrap"><span class="report-highlight">${Z}</span> 部</span>作品 <span class="nowrap"><span class="report-number">${AA}</span> 次</span>，你最爱的是Ta的《<span class="report-highlight coral">${escapeHtml(AB)}</span>》，反复观看了 <span class="nowrap"><span class="report-number">${AC}</span> 次</span>！
-                </div>
-                ` : ''}
-                
-                <div class="report-divider"></div>
-                
-                <div class="report-text" style="text-align: center; font-size: 17px;">
-                    <span class="report-emoji">💪</span> 女人，就是要多看这些才有力气讨生活啊 <span class="report-emoji">💪</span>
-                </div>
-            </div>
-            <div class="report-footer" style="margin-top: auto;">
-                <div class="report-decoration">✦ ✦ ✦</div>
-                <div class="report-quote">到了八十岁，也要继续搞同人！</div>
-                <div class="report-blessing">愿你永远热爱，永远自由</div>
-                <div class="report-decoration-end">🌸</div>
-            </div>
-        ` : '';
         
         // Determine if we need 2 pages
         const hasTwoPages = hasCreatorData;
@@ -2699,11 +2676,11 @@
                         <div class="report-carousel" data-pages="${hasTwoPages ? 2 : 1}">
                         <div class="report-carousel-track">
                             <div class="report-page" data-page="1">
-                                ${page1Content}
+                                ${hasCreatorData ? creatorContent : readerContent}
                             </div>
                             ${hasTwoPages ? `
                             <div class="report-page" data-page="2">
-                                ${page2Content}
+                                ${readerContent}
                             </div>
                             ` : ''}
                         </div>
@@ -2960,37 +2937,37 @@
                 <div class="year-view ${isActive ? 'active' : ''}" data-year="${year}">
                     ${hasCreatorData ? `
                     <div class="section-card creator">
-                        <h3 class="section-title">✍️ ${username ? username + "'s " : ''}Journey as Creator in ${year}</h3>
+                        <h3 class="section-title">✍️ ${username ? escapeHtml(username) + ' 的 ' : ''}${year} 年创作足迹</h3>
                         
                         <div class="stats-grid">
                             <div class="stat-box">
-                                <div class="stat-label">Works Active</div>
+                                <div class="stat-label">创作或更新作品</div>
                                 <div class="stat-value">${c.works}</div>
                         </div>
                             <div class="stat-box">
-                                <div class="stat-label">Words Written</div>
+                                <div class="stat-label">创作字数</div>
                                 <div class="stat-value">${c.words.toLocaleString()}</div>
                         </div>
                             <div class="stat-box">
-                                <div class="stat-label">Kudos Received</div>
+                                <div class="stat-label">收到的 Kudos</div>
                                 <div class="stat-value">${c.kudos.toLocaleString()}</div>
                     </div>
                             <div class="stat-box">
-                                <div class="stat-label">Comments</div>
+                                <div class="stat-label">收到的评论</div>
                                 <div class="stat-value">${c.comments.toLocaleString()}</div>
                             </div>
                         </div>
                         
-                        <div class="subsection-label">🏆 Popular Works</div>
+                        <div class="subsection-label">🏆 人气作品</div>
                         ${topWorks.length > 0 ? topWorks.map(w => `
                             <div class="list-item">
                                 <a href="${w.url}" class="work-link list-item-title" target="_blank">${escapeHtml(w.title)}</a>
                                 <span class="list-item-value">❤️${w.kudos} 💬${w.comments}</span>
                             </div>
-                        `).join('') : '<div class="empty-state">No works yet</div>'}
+                        `).join('') : '<div class="empty-state">暂无作品</div>'}
                         
                         ${topCommenters.length > 0 || topKudosGivers.length > 0 ? `
-                        <div class="subsection-label">💕 Loyal Readers</div>
+                        <div class="subsection-label">💕 常来互动的读者</div>
                         ${(() => {
                             // Combine commenters and kudos givers
                             const allSupporters = new Map();
@@ -3019,55 +2996,55 @@
                         })()}
                         ` : ''}
                         
-                        <div class="subsection-label">🎭 Top Fandoms</div>
-                        ${renderTopItems(c.fandoms, 3, v => formatWords(v) + ' words')}
+                        <div class="subsection-label">🎭 最常出没的圈子</div>
+                        ${renderTopItems(c.fandoms, 3, v => v.toLocaleString() + ' 字')}
                         
-                        <div class="subsection-label">💑 Top Relationships</div>
-                        ${renderTopItems(c.relationships, 3, v => formatWords(v) + ' words')}
+                        <div class="subsection-label">💑 最爱的 CP</div>
+                        ${renderTopItems(c.relationships, 3, v => v.toLocaleString() + ' 字')}
                         
-                        <div class="subsection-label">🏷️ Top Tags</div>
+                        <div class="subsection-label">🏷️ 常用标签</div>
                         ${renderTopItems(c.tags, 5)}
                     </div>
                     ` : ''}
                     
                     ${hasReaderData ? `
                     <div class="section-card reader">
-                        <h3 class="section-title">📖 ${username ? username + "'s " : ''}Journey as Reader in ${year}</h3>
+                        <h3 class="section-title">📖 ${username ? escapeHtml(username) + ' 的 ' : ''}${year} 年阅读足迹</h3>
                         
                         <div class="stats-grid">
                             <div class="stat-box">
-                                <div class="stat-label">Fics Read</div>
+                                <div class="stat-label">阅读篇数</div>
                                 <div class="stat-value">${r.fics.toLocaleString()}</div>
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">Words Read</div>
+                                <div class="stat-label">阅读字数</div>
                                 <div class="stat-value">${r.words.toLocaleString()}</div>
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">"Yes, Continue" Clicks</div>
+                                <div class="stat-label">点击「继续」次数</div>
                                 <div class="stat-value">${r.matureClicks.toLocaleString()}</div>
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">Total Visits</div>
+                                <div class="stat-label">总访问次数</div>
                                 <div class="stat-value">${Object.values(r.workVisits).reduce((sum, w) => sum + w.visits, 0).toLocaleString()}</div>
                             </div>
                         </div>
                         
-                        <div class="subsection-label">🎭 Top Fandoms</div>
+                        <div class="subsection-label">🎭 最常出没的圈子</div>
                         ${renderTopItems(r.fandoms, 3)}
                         
-                        <div class="subsection-label">💑 Top Relationships</div>
+                        <div class="subsection-label">💑 最爱的 CP</div>
                         ${renderTopItems(r.relationships, 3)}
                         
-                        <div class="subsection-label">👀 Most Revisited Works</div>
+                        <div class="subsection-label">👀 反复翻开的故事</div>
                         ${topRevisited.length > 0 ? topRevisited.map(data => `
                             <div class="list-item">
                                 <a href="${data.url}" class="work-link list-item-title" target="_blank">${escapeHtml(data.title)}</a>
-                                <span class="list-item-value">${data.visits} visits</span>
+                                <span class="list-item-value">${data.visits} 次</span>
                             </div>
-                        `).join('') : '<div class="empty-state">No works visited</div>'}
+                        `).join('') : '<div class="empty-state">暂无阅读记录</div>'}
                         
-                        <div class="subsection-label">🏷️ Top Tropes</div>
+                        <div class="subsection-label">🏷️ 偏爱的梗</div>
                         ${renderTopItems(r.tags, 5)}
                     </div>
                     ` : ''}
@@ -3376,11 +3353,11 @@
             
             /* Fix text layout consistency for export */
             .report-text {
-                word-break: keep-all !important;
+                word-break: normal !important;
                 overflow-wrap: break-word !important;
                 white-space: normal !important;
                 line-height: 1.8 !important;
-                font-family: 'Noto Serif SC', 'KaiTi', 'STKaiti', serif !important;
+                font-family: 'Noto Serif SC', 'Noto Serif CJK SC', 'KaiTi', 'STKaiti', serif !important;
                 text-rendering: geometricPrecision !important;
                 -webkit-font-smoothing: antialiased !important;
                             }
@@ -3391,9 +3368,9 @@
                 text-rendering: geometricPrecision !important;
             }
             
-            /* Prevent book title brackets from breaking */
+            /* Prefer wrapping at word boundaries in titles. */
             .report-text .report-highlight.coral {
-                word-break: break-all !important;
+                word-break: normal !important;
             }
             
             .report-section {
@@ -3737,7 +3714,6 @@
                 backgroundColor: bgColor,
                 scale: exportScale, // Higher scale for year view for sharper export
                 width: width,
-                height: height,
                 useCORS: true,
                 allowTaint: true,
                 logging: CONFIG.DEBUG_MODE,
@@ -3764,14 +3740,6 @@
                         clonedWrapper.classList.add('export-mode');
                         }
                         
-                    // Get original element widths before cloning affects layout
-                    const originalPage = document.querySelector('.report-page');
-                    const originalSection = document.querySelector('.report-section');
-                    const originalText = document.querySelector('.report-text');
-                    const pageWidth = originalPage ? originalPage.offsetWidth : width;
-                    const sectionWidth = originalSection ? originalSection.offsetWidth : (width - 20);
-                    const textWidth = originalText ? originalText.offsetWidth : (sectionWidth - 20);
-                    
                     // Determine which page is currently visible (check active dot)
                     const activeDot = document.querySelector('.page-dot.active');
                     const currentPageNum = activeDot ? activeDot.dataset.page : '1';
@@ -3787,39 +3755,6 @@
                     if (clonedDoc.querySelectorAll('.report-page.export-active').length === 0 && clonedPages.length > 0) {
                         clonedPages[0].classList.add('export-active');
                         }
-                        
-                    // Fix text layout - ensure container has same width as original
-                    const clonedContainer = clonedDoc.querySelector('.annual-report-container');
-                    if (clonedContainer) {
-                        clonedContainer.style.width = width + 'px';
-                        clonedContainer.style.maxWidth = width + 'px';
-                        clonedContainer.style.minWidth = width + 'px';
-                        clonedContainer.style.boxSizing = 'border-box';
-                    }
-                        
-                    // Also fix report-page and report-section widths with EXACT pixel values
-                    clonedDoc.querySelectorAll('.report-page').forEach(el => {
-                        el.style.width = pageWidth + 'px';
-                        el.style.maxWidth = pageWidth + 'px';
-                        el.style.minWidth = pageWidth + 'px';
-                        el.style.boxSizing = 'border-box';
-                        });
-                    
-                    clonedDoc.querySelectorAll('.report-section').forEach(el => {
-                        el.style.width = sectionWidth + 'px';
-                        el.style.maxWidth = sectionWidth + 'px';
-                        el.style.boxSizing = 'border-box';
-                        });
-                    
-                    // Fix report-text elements to prevent text reflow - use EXACT pixel widths
-                    clonedDoc.querySelectorAll('.report-text').forEach(el => {
-                        el.style.wordBreak = 'keep-all';
-                        el.style.overflowWrap = 'break-word';
-                        el.style.whiteSpace = 'normal';
-                        el.style.width = textWidth + 'px';
-                        el.style.maxWidth = textWidth + 'px';
-                        el.style.boxSizing = 'border-box';
-                        });
                         
                     // AGGRESSIVE CLEANUP: Remove ALL gradient backgrounds
                     // This prevents the createPattern error from ANY element
@@ -3940,6 +3875,7 @@
                         el.style.position = 'static';
                     });
                 
+                    fitAnnualExport(clonedDoc);
                     debugLog('Cloned document prepared for export');
                 }
             });
@@ -3975,6 +3911,64 @@
                 exportBtn.disabled = false;
                 exportBtn.textContent = '📷 Export';
             }
+    }
+
+    // Measure the active card at the PNG width, independently of the device.
+    // Let unusually long titles extend the canvas rather than clip the footer.
+    function fitAnnualExport(doc) {
+        const root = doc.querySelector('.annual-report-container');
+        const page = root?.querySelector('.report-page.export-active');
+        const card = page?.querySelector('.report-section');
+        if (!card) return;
+
+        const { width, height } = EXPORT_CONFIG.annualReport;
+        const set = (el, key, value) => el.style.setProperty(key, value, 'important');
+        root.style.cssText += `
+            width: ${width}px !important; min-width: ${width}px !important;
+            max-width: ${width}px !important; height: auto !important;
+            min-height: ${height}px !important; flex: none !important;
+            padding: 32px 12px 22px !important; justify-content: space-between !important;
+        `;
+        const header = root.querySelector('.report-header');
+        const footer = root.querySelector(':scope > .report-footer');
+        const carousel = root.querySelector('.report-carousel');
+        set(header, 'margin', '0');
+        set(header.querySelector('.years-badge'), 'margin-bottom', '0');
+        if (footer) set(footer, 'margin', '0');
+        for (const el of [carousel, page, card]) {
+            set(el, 'width', '100%');
+            set(el, 'box-sizing', 'border-box');
+            set(el, 'flex', 'none');
+        }
+        set(carousel, 'margin', '0');
+        set(page, 'padding', '0 10px');
+        set(page.querySelector('.page-label'), 'margin', '12px 0 10px');
+        set(card, 'margin', '0 0 12px');
+        set(card, 'padding', '14px 16px');
+        const rows = card.querySelectorAll('.report-text');
+        const dividers = card.querySelectorAll('.report-divider');
+        for (const row of rows) {
+            set(row, 'word-break', 'normal');
+            set(row, 'overflow-wrap', 'anywhere');
+            set(row, 'box-sizing', 'border-box');
+            if (row === card.lastElementChild) {
+                set(row, 'text-align', 'center');
+                set(row, 'padding-left', '0');
+                set(row, 'text-indent', '0');
+            }
+        }
+
+        // Use the largest readable setting that keeps the standard 1242 × 1660 image.
+        for (let size = 19; size >= 15; size -= 0.5) {
+            const gap = size - 11;
+            for (const row of rows) {
+                set(row, 'font-size', size + 'px');
+                set(row, 'line-height', size >= 17.5 ? '1.55' : '1.45');
+                set(row, 'margin-bottom', row === card.lastElementChild ? '0' : gap + 'px');
+            }
+            for (const line of dividers) set(line, 'margin', gap + 'px 0');
+            if (root.offsetHeight <= height) break;
+        }
     }
 
     // Let html2canvas derive the height from the final layout in its iframe.
