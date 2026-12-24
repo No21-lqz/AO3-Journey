@@ -2333,7 +2333,7 @@
         
         // Creator stats
         const hasCreatorData = c && c.works > 0;
-        let A = '—', B = 0, C = 0, D = '0.0', E = 0, F = 0, G = '—', H = 0, I = 0;
+        let A = '—', B = 0, C = 0, D = '0.0', E = 0, F = 0, G = '—', I = 0;
         let R = 0, S = 0, T = '0.0'; // R = works for top relationship, S = words for it, T = books equivalent
         
         if (hasCreatorData) {
@@ -2359,9 +2359,6 @@
             const topCommenter = Object.entries(c.commenters || {}).sort((a, b) => b[1] - a[1])[0];
             G = topCommenter ? topCommenter[0] : '—';
             I = topCommenter ? topCommenter[1] : 0; // Comments by G
-            
-            // H - Kudos by G (check kudosGivers)
-            H = (c.kudosGivers && c.kudosGivers[G]) ? c.kudosGivers[G] : 0;
         }
         
         // U, V, W, X - Most popular work (by kudos)
@@ -2434,7 +2431,7 @@
                 
                 ${G !== '—' ? `
                 <div class="report-text">
-                    <span class="report-emoji">🥰</span> 最爱你的读者是 <span class="report-highlight green">${escapeHtml(G)}</span>，Ta留下了 <span class="nowrap"><span class="report-highlight">${H}</span> 个Kudos</span>，<span class="nowrap"><span class="report-highlight">${I}</span> 条评论</span>
+                    <span class="report-emoji">🥰</span> 最爱你的读者是 <span class="report-highlight green">${escapeHtml(G)}</span>，Ta 留下了 <span class="nowrap"><span class="report-highlight">${I}</span> 条评论</span>
                 </div>
                 ` : ''}
                 

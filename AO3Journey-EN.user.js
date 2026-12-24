@@ -2333,7 +2333,7 @@
         
         // Creator stats
         const hasCreatorData = c && c.works > 0;
-        let A = '—', B = 0, C = 0, D = '0.0', E = 0, F = 0, G = '—', H = 0, I = 0;
+        let A = '—', B = 0, C = 0, D = '0.0', E = 0, F = 0, G = '—', I = 0;
         let R = 0, S = 0, T = '0.0'; // R = works for top relationship, S = words for it, T = books equivalent
         
         if (hasCreatorData) {
@@ -2359,9 +2359,6 @@
             const topCommenter = Object.entries(c.commenters || {}).sort((a, b) => b[1] - a[1])[0];
             G = topCommenter ? topCommenter[0] : '—';
             I = topCommenter ? topCommenter[1] : 0; // Comments by G
-            
-            // H - Kudos by G (check kudosGivers)
-            H = (c.kudosGivers && c.kudosGivers[G]) ? c.kudosGivers[G] : 0;
         }
         
         // U, V, W, X - Most popular work (by kudos)
@@ -2434,7 +2431,7 @@
                 
                 ${G !== '—' ? `
                 <div class="report-text">
-                    <span class="report-emoji">🥰</span> Your biggest fan is <span class="report-highlight green">${escapeHtml(G)}</span> — they left${H > 0 ? ` <span class="nowrap"><span class="report-highlight">${H}</span> kudos</span> and` : ''} <span class="nowrap"><span class="report-highlight">${I}</span> comments</span>!
+                    <span class="report-emoji">🥰</span> Your biggest fan is <span class="report-highlight green">${escapeHtml(G)}</span> — they left <span class="nowrap"><span class="report-highlight">${I}</span> ${I === 1 ? 'comment' : 'comments'}</span>!
                 </div>
                 ` : ''}
                 
