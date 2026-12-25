@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.2
+// @version      1.0.3
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -3026,34 +3026,18 @@
             AC = topAuthor[1].topWorkVisits || 0; // Views of that work
         }
         
-        // These details come from the existing snapshot. No extra AO3 requests.
-        const fandoms = Object.entries(c.fandoms || {});
-        const topFandom = fandoms.sort((a, b) => b[1] - a[1])[0];
-        let rereadWorks = 0, extraVisits = 0;
-        for (const work of Object.values(r.workVisits)) {
-            if (work.visits > 1) {
-                rereadWorks++;
-                extraVisits += work.visits - 1;
-            }
-        }
-
         const creatorContent = hasCreatorData ? `
             <div class="page-label">✍️ 创作者报告</div>
             <div class="report-section creator" style="flex: 1;">
                 <div class="report-text">
-                    <span class="report-emoji">✍️</span> ${year}年，你开了 <span class="nowrap"><span class="report-highlight coral">${B}</span> 个坑</span>，写下了 <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> 字</span>。把这些字装订起来，大约有 <span class="nowrap"><span class="report-highlight">${D}</span> 本《朝花夕拾》</span>那么厚！
+                    <span class="report-emoji">✍️</span> ${year}年，你开了 <span class="nowrap"><span class="report-highlight coral">${B}</span> 个坑</span>，写下了 <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${D}</span> 本</span>《朝花夕拾》！
                 </div>
                 
-                ${topFandom && topFandom[1] > 0 ? `
-                <div class="report-text">
-                    <span class="report-emoji">🖋️</span> ${fandoms.length > 1 ? `你在 <span class="nowrap"><span class="report-highlight">${fandoms.length}</span> 个圈子</span>里产过粮，其中写得最多的是` : '这一年，你把笔下的故事都留给了'}<span class="report-highlight coral${topFandom[0].length <= 8 ? ' nowrap' : ''}">《${escapeHtml(topFandom[0])}》</span>。
-                </div>
-                ` : ''}
                 ${A !== '—' ? `
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
-                    <span class="report-emoji">💕</span> 你用情最深的 CP 是 <span class="report-highlight coral">${escapeHtml(A)}</span>。你为他们写了约 <span class="nowrap"><span class="report-highlight">${R}</span> 个</span>故事，<span class="nowrap"><span class="report-number">${S.toLocaleString()}</span> 字</span>，约等于 <span class="nowrap"><span class="report-highlight">${T}</span> 本</span>《老人与海》。
+                    <span class="report-emoji">💕</span> 你用情最深的cp是 <span class="report-highlight coral">${escapeHtml(A)}</span>，你为它写了约 <span class="nowrap"><span class="report-highlight">${R}</span> 个</span>故事，<span class="nowrap"><span class="report-number">${S.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${T}</span> 本</span>《老人与海》
                 </div>
                 ` : ''}
                 
@@ -3061,19 +3045,19 @@
                 
                 ${(E > 0 || F > 0) ? `
                 <div class="report-text">
-                    <span class="report-emoji">❤️</span> ${E > 0 && F > 0 ? `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个 Kudos</span>，<span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> 条评论</span>` : E > 0 ? `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个 Kudos</span>` : `你收到了 <span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> 条评论</span>`}
+                    <span class="report-emoji">❤️</span> ${E > 0 && F > 0 ? `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个Kudos</span>，<span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> 条评论</span>` : E > 0 ? `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个Kudos</span>` : `你收到了 <span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> 条评论</span>`}
                 </div>
                 ` : ''}
                 
                 ${U !== '—' ? `
                 <div class="report-text">
-                    <span class="report-emoji">🏆</span> 你最受欢迎的作品是<span class="report-highlight coral">《${escapeHtml(U)}》</span>，被翻开了 <span class="nowrap"><span class="report-number">${V.toLocaleString()}</span> 次</span>，${X > 0 ? `<span class="nowrap">有 <span class="report-highlight">${W}</span> 人留下了 Kudos</span>，收获了 <span class="nowrap"><span class="report-highlight">${X}</span> 条评论</span>` : `<span class="nowrap">有 <span class="report-highlight">${W}</span> 人留下了 Kudos</span>`}
+                    <span class="report-emoji">🏆</span> 你最受欢迎的作品是《<span class="report-highlight coral">${escapeHtml(U)}</span>》，这个故事被翻开过 <span class="nowrap"><span class="report-number">${V.toLocaleString()}</span> 次</span>，${X > 0 ? `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人留下了Kudos</span>，收获了 <span class="nowrap"><span class="report-highlight">${X}</span> 条评论</span>` : `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人</span>都很热爱你的作品，留下了Kudos`}
                 </div>
                 ` : ''}
                 
                 ${G !== '—' ? `
                 <div class="report-text">
-                    <span class="report-emoji">🥰</span> 给你留言最多的是 <span class="report-highlight chestnut">${escapeHtml(G)}</span>，一共写了 <span class="nowrap"><span class="report-highlight">${I}</span> 条评论</span>。
+                    <span class="report-emoji">🥰</span> 最爱你的读者是 <span class="report-highlight chestnut">${escapeHtml(G)}</span>，Ta留下了 <span class="nowrap"><span class="report-highlight">${I}</span> 条评论</span>
                 </div>
                 ` : ''}
                 
@@ -3096,31 +3080,26 @@
             <div class="page-label">📖 阅读者报告</div>
             <div class="report-section reader" style="flex: 1;">
                 <div class="report-text">
-                    <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>。摞在一起，约有 <span class="nowrap"><span class="report-highlight amber">${L}</span> 本《红楼梦》</span>那么厚。
+                    <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight amber">${L}</span> 本</span>《红楼梦》
                 </div>
                 
-                ${rereadWorks ? `
-                <div class="report-text">
-                    <span class="report-emoji">🔖</span> 有 <span class="nowrap"><span class="report-highlight">${rereadWorks.toLocaleString()}</span> 篇</span>故事，你读过不止一遍。除去初见，还有 <span class="nowrap"><span class="report-number">${extraVisits.toLocaleString()}</span> 次</span>重逢。
-                </div>
-                ` : ''}
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
-                    <span class="report-emoji">🚗</span> 你点击了 <span class="nowrap"><span class="report-number">${M.toLocaleString()}</span> 次</span> <span style="font-weight:700; color:${THEME.ink}; font-size:1.1em;">“Yes, Continue”</span>！
+                    <span class="report-emoji">🚗</span> 你点击了 <span class="nowrap"><span class="report-number">${M.toLocaleString()}</span> 次</span><span style="font-weight:700; color:${THEME.ink}; font-size:1.1em;">"Yes, Continue"</span>${M >= 600 ? `，足够填满 <span class="nowrap"><span class="report-highlight">${N}</span> 个</span>上海浦东停车场！` : `！`}
                 </div>
                 
                 ${O !== '—' ? `
                 <div class="report-divider"></div>
                 <div class="report-text">
-                    <span class="report-emoji">💘</span> 你的年度 CP 是 <span class="report-highlight coral">${escapeHtml(O)}</span>，你读了 <span class="nowrap"><span class="report-number">${P}</span> 篇</span>他们的故事。现在，你还爱他们吗？
+                    <span class="report-emoji">💘</span> 你的年度cp是 <span class="report-highlight coral">${escapeHtml(O)}</span>，你参与了他们的故事 <span class="nowrap"><span class="report-number">${P}</span> 次</span>。现在，你还爱他们吗？
                 </div>
                 ` : ''}
                 
                 ${Y !== '—' ? `
                 <div class="report-divider"></div>
                 <div class="report-text">
-                    <span class="report-emoji">👩‍🏫</span> 今年，你最常去 <span class="report-highlight chestnut">${escapeHtml(Y)}</span> 老师家串门。老师的 <span class="nowrap"><span class="report-highlight">${Z}</span> 篇</span>作品，你读了 <span class="nowrap"><span class="report-number">${AA}</span> 次</span>。其中<span class="report-highlight coral">《${escapeHtml(AB)}》</span>就被你翻开了 <span class="nowrap"><span class="report-number">${AC}</span> 次</span>！
+                    <span class="report-emoji">👩‍🏫</span> 今年你最爱的老师是 <span class="report-highlight chestnut">${escapeHtml(Y)}</span>，你阅读了Ta的 <span class="nowrap"><span class="report-highlight">${Z}</span> 部</span>作品 <span class="nowrap"><span class="report-number">${AA}</span> 次</span>，你最爱的是Ta的《<span class="report-highlight coral">${escapeHtml(AB)}</span>》，反复观看了 <span class="nowrap"><span class="report-number">${AC}</span> 次</span>！
                 </div>
                 ` : ''}
                 

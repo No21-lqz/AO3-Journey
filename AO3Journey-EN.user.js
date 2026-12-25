@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: English Edition
 // @namespace    http://tampermonkey.net/
-// @version      1.0.2
+// @version      1.0.3
 // @author       No21-lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -2535,17 +2535,6 @@
             AC = topAuthor[1].topWorkVisits || 0; // Views of that work
         }
         
-        // These details come from the existing snapshot. No extra AO3 requests.
-        const fandoms = Object.entries(c.fandoms || {});
-        const topFandom = fandoms.sort((a, b) => b[1] - a[1])[0];
-        let rereadWorks = 0, extraVisits = 0;
-        for (const work of Object.values(r.workVisits)) {
-            if (work.visits > 1) {
-                rereadWorks++;
-                extraVisits += work.visits - 1;
-            }
-        }
-
         const creatorContent = hasCreatorData ? `
             <div class="page-label">✍️ Creator Report</div>
             <div class="report-section creator" style="flex: 1;">
@@ -2553,11 +2542,6 @@
                     <span class="report-emoji">✍️</span> In ${year}, you created <span class="nowrap"><span class="report-highlight coral">${B}</span> works</span> and wrote <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> words</span>!
                 </div>
                 
-                ${topFandom && topFandom[1] > 0 ? `
-                <div class="report-text">
-                    <span class="report-emoji">🖋️</span> Your biggest fandom by word count was <span class="report-highlight coral">${escapeHtml(topFandom[0])}</span>. You added <span class="nowrap"><span class="report-number">${topFandom[1].toLocaleString()}</span> words</span> to its world.
-                </div>
-                ` : ''}
                 ${A !== '—' ? `
                 <div class="report-divider"></div>
                 
@@ -2612,11 +2596,6 @@
                     <span class="report-emoji">📚</span> In ${year}, you read <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> works</span> totaling <span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> words</span>!
                 </div>
                 
-                ${rereadWorks ? `
-                <div class="report-text">
-                    <span class="report-emoji">🔖</span> You came back to <span class="nowrap"><span class="report-highlight">${rereadWorks.toLocaleString()}</span> ${rereadWorks === 1 ? 'story' : 'stories'}</span> for <span class="nowrap"><span class="report-number">${extraVisits.toLocaleString()}</span> more ${extraVisits === 1 ? 'visit' : 'visits'}</span>.
-                </div>
-                ` : ''}
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
