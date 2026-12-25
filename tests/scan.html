@@ -52,7 +52,7 @@ async function run(script) {
         .split('https://archiveofourown.org/images/ao3_logos/logo_42.png').join('data:,')
         .split('/images/ao3_logos/logo_42.png').join('data:,')
         .replace(/    \/\/ =+ INITIALIZATION =+/,
-            'window.fixture = { startScan, openScanDatabase, readState, commentYear, stats: () => yearlyStats };');
+            'window.fixture = { beginExport, startScan, openScanDatabase, readState, commentYear, stats: () => yearlyStats };');
     document.body.appendChild(loader);
     const api = window.fixture;
     const scan = async (force = false) => {
@@ -123,9 +123,89 @@ async function run(script) {
         check((await state('cache')).readings.size === 10 && await state('progress'), 'cache protection');
         pages['readings?page=1'] = reading(11, 'mature', 3) + reading(12, 'explicit', 4) + reading(13, 'notrated', 12);
         check((await scan())[2026].reader.matureClicks === 7, 'strict ratings');
+        // A small insertion shifts all page boundaries without invalidating old records.
+        function historyPages(ids) {
+            const count = Math.ceil(ids.length / 10);
+            for (let page = 1; page <= count; page++) {
+                pages['readings?page=' + page] = '<ol class="pagination"><li><a>' + count + '</a></li></ol>' +
+                    ids.slice(10 * (page - 1), 10 * page).map(id => reading(id)).join('');
+            }
+        }
+        const ids = Array.from({ length: 56 }, (_, index) => 200 + index);
+        historyPages(ids);
+        await scan(true);
+        ids.unshift(199);
+        historyPages(ids);
+        check((await scan())[2026].reader.fics === 57, 'shifted samples');
+        check(calls.filter(path => path.startsWith('readings')).join() ===
+            'readings?page=1,readings?page=4,readings?page=6', 'sample only middle and end');
+        ids.splice(36, 1);
+        historyPages(ids);
+        await scan();
+        check((await state('cache')).readings.size === 57 && (await state('progress')).rebuildHistory &&
+            /刷新|Refresh/.test(document.querySelector('#journey-sync').textContent), 'warn without overwriting');
+        check((await scan())[2026].reader.fics === 56 && calls.includes('readings?page=2'), 'rebuild on resume');
+        ids.pop();
+        historyPages(ids);
+        await scan();
+        check((await state('progress')).rebuildHistory, 'last page deletion');
+        check((await scan(true))[2026].reader.fics === 55 && !(await state('progress')), 'manual refresh');
+
+        // Seed a 1.0.5-style snapshot whose stored page count exceeded the former cap.
+        const pagination = '<ol class="pagination"><li><a>102</a></li></ol>';
+        for (let page = 1; page <= 101; page++) {
+            pages['inbox?page=' + page] = pagination + comment(page, 1, 'Reader', '1 Jan 2026');
+        }
+        const legacy = await state('cache');
+        legacy.pageCounts.inbox = 102;
+        delete legacy.inboxComplete;
+        legacy.comments.clear();
+        for (let id = 1; id <= 100; id++) {
+            legacy.comments.set(String(id), { id: String(id), workId: '1', year: 2026, commenterName: 'Alias' });
+        }
+        const db = await api.openScanDatabase(user);
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction('state', 'readwrite');
+            tx.objectStore('state').put(legacy, 'cache');
+            tx.oncomplete = resolve;
+            tx.onabort = () => reject(tx.error);
+        });
+        db.close();
+        await scan();
+        check(calls.includes('inbox?page=102') && await state('progress') &&
+            (await state('cache')).comments.size === 100, 'incomplete legacy cache and interruption');
+        pages['inbox?page=102'] = pagination + comment(102, 1, 'Reader', '1 Jan 2026');
+        check((await scan())[2026].creator.comments === 102 && !calls.includes('inbox?page=50'),
+            'resume beyond page 100');
+        check((await scan())[2026].creator.comments === 102 && !calls.includes('inbox?page=9'),
+            'incremental inbox after full scan');
+
+        const q = selector => document.querySelector(selector);
+        q('#confirm-yes-btn').click();
+        const button = q('#export-journey');
+        const capture = api.beginExport(button);
+        check(capture.basename === 'AO3-Journey-2026-Creator' && !api.beginExport(button), 'lock first card');
+        const next = q('.page-dot[data-page="2"]');
+        next.click();
+        q('.year-tab[data-year="2025"]').click();
+        check(q('.annual-report-view.active') && q('.page-dot.active').dataset.page === '1', 'block navigation');
+        capture.finish();
+        next.click();
+        const readerExport = api.beginExport(button);
+        check(readerExport.basename === 'AO3-Journey-2026-Reader', 'second card');
+        readerExport.finish();
+        q('.year-tab[data-year="2025"]').click();
+        const summary = api.beginExport(button);
+        check(summary.basename === 'AO3-Journey-2025-Summary', 'numbered year');
+        summary.finish();
         pages['inbox?page=1'] = '<h2 class="heading">My Inbox (0 comments, 0 unread)</h2>';
         check((await scan(true))[2026].creator.comments === 0, 'empty inbox ignores lifetime totals');
         pages['works?page=1'] = '<ol class="work index group"></ol>';
+        await scan(true);
+        q('#confirm-yes-btn').click();
+        const onlyReader = api.beginExport(button);
+        check(onlyReader.basename === 'AO3-Journey-2026-Reader', 'reader-only card');
+        onlyReader.finish();
         pages['readings?page=1'] = '<h2 class="heading">History</h2><h3 class="landmark">List of History Items</h3>';
         check(!Object.keys(await scan(true)).length && !(await state('progress')), 'genuine empty account');
     } finally {

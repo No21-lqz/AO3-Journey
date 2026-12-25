@@ -70,28 +70,39 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
 ### 💾 Smart Caching
 
 - Each AO3 account has its own local cache. When you reopen Journey, you can browse or export your last completed report while it checks for updates. The header shows progress and the time of the last successful update. Keep the AO3 tab open until the update finishes.
-- Journey reuses unchanged creator works and skips the inbox when you have no published works. For reading history and inbox activity, it can reuse older entries after eight consecutive matches with the saved list. If the page count drops or IDs are unreliable, it keeps scanning. The inbox limit remains 100 pages.
+- Journey reuses unchanged creator works and skips the inbox when you have no published works. For reading history and inbox activity, it can reuse older entries after eight consecutive matches with the saved list. If the page count drops or IDs are unreliable, it keeps scanning.
 - Journey saves each completed page and creator work automatically. After an interruption, open Journey in the same browser and AO3 account and choose **OK** to resume. **Cancel** starts a new scan.
 - Use **Refresh** to rescan all years, including older entries you edited or deleted. The new results replace the previous cache after the scan finishes.
 
-**Upgrading to 1.0.5** — The first scan re-reads history and inbox pages because older records lack reliable ratings and work links. It can reuse unchanged work details. The previous cache remains stored until the new scan succeeds. On resume, Journey checks the first and last saved pages. If the page boundaries no longer match, it rechecks the affected list. Unrecognized pages pause the scan.
+**Reading history checks** — Before reusing older records, Journey checks the middle and last pages of the remaining history, adding at most two page requests. If a sample differs, Journey keeps your saved report. Choose **Refresh** to scan everything, or reopen and resume to finish checking history. Edits on unsampled pages can still go undetected.
 
-**升级到 1.0.5** 后，首次扫描会重新读取阅读历史和收件箱，未变动的作品详情可以复用。新扫描成功前会保留原缓存。续扫时会核对首页和中断处的分页，无法确认衔接时会重读对应列表。遇到无法识别的页面会暂停并保留进度。
+**阅读历史抽查**　复用旧记录前会抽查剩余部分的中间页和末页，最多多请求两页。发现不一致时会保留上次报告。点击「刷新」可完整重扫，也可以重新打开并续扫，继续核对阅读历史。未抽中的页面仍可能有遗漏。
+
+**Upgrading to 1.0.6** — The first inbox scan covers every page, then later updates use the saved list. If 1.0.5 already scanned your whole inbox, you can keep that cache. If it stopped at the old 100-page limit, Journey scans the full inbox once. This can take longer on large accounts and can be resumed. Upgrades from earlier than 1.0.5 also re-read history and inbox pages to recover ratings and work links. It can reuse unchanged work details. The previous cache remains stored until the new scan succeeds. On resume, Journey checks the first and last saved pages. If the page boundaries no longer match, it rechecks the affected list. Unrecognized pages pause the scan.
+
+**升级到 1.0.6** 后，首次扫描会读取全部收件箱页面，后续增量更新。1.0.5 已完整扫描的收件箱可以复用，曾受 100 页限制的收件箱会重新完整扫描一次。评论较多时可能需要更长时间，可以中断后续扫。从 1.0.5 之前的版本升级，还会重新读取阅读历史。新扫描成功前会保留原缓存。续扫时会核对首页和中断处的分页，无法确认衔接时会重读对应列表。遇到无法识别的页面会暂停并保留进度。
 
 ### How counts work | 统计口径
 
 - **Works and ships** — The annual card counts new works by first publication. The numbered year tabs count works active in that year. Words and Kudos are estimated by days from first publication through last update. Rounding preserves each work’s totals. Each distinct relationship gets one work and its full word allocation for the year. Both popularity lists rank by lifetime Kudos.
-- **Comments** — Annual totals count distinct comments in the scanned inbox on works in My Works, including guests and excluding your own replies. Absolute dates take precedence. Relative dates are estimates near year boundaries. Removed messages and comments beyond the first 100 inbox pages are missing. Popular work cards show lifetime totals.
+- **Comments** — Annual totals count distinct comments in the scanned inbox on works in My Works, including guests and excluding your own replies. Absolute dates take precedence. Relative dates are estimates near year boundaries. Comments removed from the inbox are unavailable on a full scan. Popular work cards show lifetime totals.
 - **Yes, Continue** — This is a proxy using visits to Mature and Explicit works. AO3 history supplies cumulative visits and a last-visited date, so revisits across years cannot be separated reliably.
 
 - **创作与 CP**　“开坑”按首次发表年份计数，年份详情的“创作或更新”包含连载年份。字数和 Kudos 按首发至最后更新的天数估算，分年合计与总数一致。一篇 98,000 字的作品同时包含两个 CP 时，两个 CP 各记一篇、各得 98,000 字，作品总字数只记一次。跨年时每个 CP 都获得当年分到的全部字数。两处人气作品都按累计 Kudos 排名。
-- **评论**　按收件箱中自己作品收到的评论逐条去重，计入访客留言，排除本人回复。优先采用明确日期，只有相对时间时推算年份，跨年附近可能有误差。已从收件箱移除或超出前 100 页的评论不计入。热门作品卡片展示累计数据。
+- **评论**　按收件箱中自己作品收到的评论逐条去重，计入访客留言，排除本人回复。优先采用明确日期，只有相对时间时推算年份，跨年附近可能有误差。完整扫描无法找回已从收件箱移除的评论。热门作品卡片展示累计数据。
 - **Yes, Continue**　按 Mature 和 Explicit 分级作品的访问次数估算。历史记录中的累计访问次数归入最后访问年，无法区分跨年重读或还原实际点击次数。
 
 ### 📸 Export Feature
 
-- Export annual reports as high-quality PNG images
-- Export yearly statistics
+- Export the selected card or year as a PNG. Journey locks the current year and card while generating the file. Navigation resumes after success or failure.
+- 导出时会锁定当前年份和报告页，结束后恢复操作。文件名自动区分创作报告、阅读报告和年份总结。
+
+| Report | Example filename |
+| --- | --- |
+| Creator · 创作报告 | `AO3-Journey-2026-Creator.png` |
+| Reader · 阅读报告 | `AO3-Journey-2026-Reader.png` |
+| Summary · 年份总结 | `AO3-Journey-2026-Summary.png` |
+
 - iOS: Native share sheet support
 - Perfect for sharing on social media
 

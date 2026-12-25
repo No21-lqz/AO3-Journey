@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.5
+// @version      1.0.6
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -37,7 +37,6 @@
         REPORT_YEAR: 2026,
         REQUEST_DELAY: 1300, // Delay between requests (ms) to respect AO3's servers
         OVERLAP_COUNT: 8, // Consecutive matching entries before reusing older activity
-        MAX_INBOX_PAGES: 100, // Maximum inbox pages to scan
         DEBUG_MODE: false, // Set to true to see detailed logs in console
     };
     
@@ -2337,6 +2336,21 @@
         return { items, add, reuseTail };
     }
 
+    // Verify the merged order, not old page numbers: new visits can shift every boundary.
+    async function checkHistorySamples(items, pageSize, throughPage, total, read) {
+        if (!pageSize || Math.ceil(items.size / pageSize) !== total) return false;
+        const middle = Math.ceil((throughPage + total) / 2);
+        const ordered = Array.from(items.values());
+        for (const page of new Set([middle, total])) {
+            const sample = await read(page);
+            const expected = ordered.slice((page - 1) * pageSize, page * pageSize);
+            if (sample.total !== total || JSON.stringify(sample.items) !== JSON.stringify(expected)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     async function runScan(db, username, forceFullScan, savedCache, revision) {
         const previous = await readState(db, 'progress');
         let progress;
@@ -2413,7 +2427,7 @@
         const profile = location.origin + '/users/' + encodeURIComponent(username);
         const pageCounts = {};
         const sectionNames = { works: '作品列表', inbox: '收件箱', readings: '阅读历史' };
-        async function scanPages(section, start, end, parse, consume, reuseTail) {
+        async function scanPages(section, start, end, parse, consume, reuseTail, verifyTail) {
             let total = 1;
             const label = page => '正在扫描' + sectionNames[section] + ' · 第 ' + page + ' 页';
             const read = page => request(label(page), start + (end - start) * (page - 1) / total,
@@ -2469,18 +2483,18 @@
                 }
                 if (!resume || page >= saved.length) total = Math.max(total, result.total);
                 pageCounts[section] = total;
-                const capped = section === 'inbox' && total > CONFIG.MAX_INBOX_PAGES;
-                if (capped) total = CONFIG.MAX_INBOX_PAGES;
                 for (const item of result.items) consume(item);
                 if (resume && page === 1 && additions) {
                     // The newly pushed-off rows precede the saved second page.
                     for (const item of saved[0].items.slice(-additions)) consume(item);
                 }
 
-                // A smaller list can indicate deletions. Rebuild it instead of
-                // merging stale rows. Also respect the inbox's page limit.
+                // A smaller list can indicate deletions. Never merge a shortened feed.
                 const previousTotal = cache?.pageCounts?.[section];
-                if (page < total && !capped && previousTotal && total >= previousTotal && reuseTail?.()) break;
+                if (page < total && previousTotal && total >= previousTotal && reuseTail?.()) {
+                    if (verifyTail) await verifyTail(first.items.length, page, total, read);
+                    break;
+                }
             }
         }
 
@@ -2508,13 +2522,28 @@
         }
 
         const compatible = cache?.format === SCAN_FORMAT;
-        const inbox = feedMerger(compatible ? cache.comments : null);
+        // 1.0.5 recorded the true page count but stopped after 100 pages.
+        // A truncated snapshot cannot supply the missing tail, even if the head matches.
+        const completeInbox = compatible && (cache.inboxComplete || cache.pageCounts?.inbox <= 100);
+        const inbox = feedMerger(completeInbox ? cache.comments : null);
         if (works.size) {
             await scanPages('inbox', 20, 45, doc => readComments(doc, username),
                 inbox.add, inbox.reuseTail);
         }
-        const history = feedMerger(compatible ? cache.readings : null);
-        await scanPages('readings', 45, 98, readHistory, history.add, history.reuseTail);
+        const history = feedMerger(compatible && !progress.rebuildHistory ? cache.readings : null);
+        await scanPages('readings', 45, 98, readHistory, history.add, history.reuseTail,
+            async (pageSize, page, total, read) => {
+                if (await checkHistorySamples(history.items, pageSize, page, total, read)) return;
+                // Don't commit a suspect merge. Resuming must fetch the remaining history
+                // instead of repeatedly stopping at the same eight matching records.
+                progress.rebuildHistory = true;
+                progress.label = '阅读历史与缓存不一致';
+                progress.savedAt = Date.now();
+                await commitScan(db, revision, state => state.put(progress, 'progress'));
+                const error = new Error('阅读记录与缓存不一致，已保留上次报告。请点「刷新」完整扫描，或重新打开并续扫以重新核对阅读历史。');
+                error.name = 'HistoryMismatch';
+                throw error;
+            });
 
         const snapshot = {
             format: SCAN_FORMAT,
@@ -2522,6 +2551,7 @@
             savedAt: Date.now(),
             pageCounts,
             works,
+            inboxComplete: true,
             comments: inbox.items,
             readings: history.items
         };
@@ -2949,6 +2979,10 @@
             status.textContent = '已更新 · ' + savedTime(snapshot);
         } catch (error) {
             console.error('[AO3 Journey] Scan paused:', error);
+            if (error.name === 'HistoryMismatch') {
+                status.textContent = error.message;
+                return;
+            }
             const detail = error.name === 'QuotaExceededError'
                 ? 'Browser storage is full. Free space before retrying.'
                 : error.message;
@@ -3304,6 +3338,7 @@
         }
         
         function goToPage(page) {
+            if (document.getElementById('export-journey').disabled) return;
             currentPage = Math.max(1, Math.min(page, pageCount));
             const offset = (currentPage - 1) * -100;
             track.style.webkitTransform = `translateX(${offset}%)`;
@@ -3832,12 +3867,84 @@
         view.style.color = THEME.ink;
     }
 
+    // Snapshot the selection before loading fonts or html2canvas. A reader-only
+    // report also uses page 1, so the dot number alone cannot identify the card.
+    function beginExport(button) {
+        if (button.disabled) return null;
+        const wrapper = document.getElementById('journey-wrapper');
+        const view = wrapper.querySelector('.annual-report-view.active, .year-view.active');
+        if (!view) {
+            alert('请先打开需要导出的报告。');
+            return null;
+        }
+        const annual = view.classList.contains('annual-report-view');
+        const element = annual ? view.querySelector('.annual-report-container') : view;
+        const year = view.dataset.year.replace(/^annual-/, '');
+        const page = view.querySelector('.page-dot.active')?.dataset.page || '1';
+        const card = annual && view.querySelector(`.report-page[data-page="${page}"] .report-section`);
+        if (!element || (annual && !card)) {
+            alert('请先打开需要导出的报告。');
+            return null;
+        }
+        const kind = annual ? (card.classList.contains('creator') ? 'Creator' : 'Reader') : 'Summary';
+        const message = document.createElement('div');
+        message.setAttribute('role', 'status');
+        message.setAttribute('data-html2canvas-ignore', 'true');
+        message.textContent = '⏳ 图片生成中…';
+        message.style.cssText = `position:fixed;top:max(12px, env(safe-area-inset-top));left:50%;
+            transform:translateX(-50%);padding:10px 16px;border-radius:12px;z-index:1000002;
+            background:${THEME.honey};color:${THEME.ink};font:15px/1.4 system-ui;white-space:nowrap;`;
+        wrapper.parentNode.appendChild(message);
+
+        // Capture events for browsers without inert, including older Safari.
+        const events = ['click', 'touchstart', 'touchmove', 'touchend', 'mousedown', 'keydown'];
+        const block = event => {
+            event.stopPropagation();
+            if (event.cancelable) event.preventDefault();
+        };
+        for (const event of events) wrapper.addEventListener(event, block, { capture: true, passive: false });
+        wrapper.setAttribute('aria-busy', 'true');
+        wrapper.setAttribute('inert', '');
+        button.disabled = true;
+        const scrollTop = wrapper.parentNode.scrollTop;
+        return {
+            element, year, page, type: annual ? 'annual-report' : 'year-view',
+            basename: `AO3-Journey-${year}-${kind}`,
+            finish() {
+                wrapper.classList.remove('export-mode');
+                for (const event of events) wrapper.removeEventListener(event, block, true);
+                wrapper.removeAttribute('inert');
+                wrapper.removeAttribute('aria-busy');
+                message.remove();
+                button.disabled = false;
+                wrapper.parentNode.scrollTop = scrollTop;
+            }
+        };
+    }
+
+    async function downloadCanvas(canvas, filename) {
+        const mime = EXPORT_CONFIG.format === 'jpeg' ? 'image/jpeg' : 'image/png';
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, mime, EXPORT_CONFIG.quality));
+        if (!blob) throw new Error('Failed to create image blob');
+        const link = document.createElement('a');
+        const url = URL.createObjectURL(blob);
+        try {
+            link.download = filename;
+            link.href = url;
+            document.body.appendChild(link);
+            link.click();
+        } finally {
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+    }
+
     // Keep the PNG in this page if rendering outlasts Safari's user activation.
-    async function shareOrPreview(canvas, year, overlay) {
+    async function shareOrPreview(canvas, target, overlay) {
         const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
         if (!blob) throw new Error('无法生成 PNG 图片');
-        const file = new File([blob], `AO3-Journey-${year}.png`, { type: 'image/png' });
-        const data = { files: [file], title: `AO3 Journey ${year}`, text: '我的AO3年度报告' };
+        const file = new File([blob], `${target.basename}.png`, { type: 'image/png' });
+        const data = { files: [file], title: `AO3 Journey ${target.year}`, text: '我的AO3年度报告' };
         let shareable = false;
         try {
             shareable = typeof navigator.share === 'function' &&
@@ -4007,18 +4114,13 @@
         
         // Handle export button click
         const exportBtn = document.getElementById('export-journey');
-        let exportInProgress = false;
         
         const handleExport = async (e) => {
             e.preventDefault();
             e.stopPropagation();
             
-            if (exportInProgress) return;
-            exportInProgress = true;
-            
-            exportBtn.disabled = true;
-            exportBtn.textContent = '⏳ 导出中...';
-            
+            const target = beginExport(exportBtn);
+            if (!target) return;
             try {
                 // Load html2canvas if not already loaded
                 if (!window.html2canvas) {
@@ -4030,13 +4132,6 @@
                         script.onerror = reject;
                         document.head.appendChild(script);
                     });
-                }
-                
-                // Check if on confirmation page
-                const confirmView = document.querySelector('.report-confirm-view.active');
-                if (confirmView) {
-                    alert('请先点击 "Yes, Continue" 进入报告页面后再导出\nPlease click "Yes, Continue" first');
-                    return;
                 }
                 
                 // Scroll overlay to top first
@@ -4055,77 +4150,9 @@
                     await document.fonts.ready;
                 }
                 
-                // Find the active content to capture
-                let targetEl = null;
-                let captureType = 'unknown';
-                
-                // Method 1: Check for annual report - capture the container directly
-                const annualReportView = document.querySelector('.annual-report-view.active');
-                if (annualReportView) {
-                    // For annual reports, capture the container for clean export
-                    const container = document.querySelector('.annual-report-container');
-                    if (container && container.offsetWidth > 0 && container.offsetHeight > 0) {
-                        targetEl = container;
-                        captureType = 'annual-report';
-                        debugLog('Found annual report container:', container.offsetWidth, 'x', container.offsetHeight);
-                    } else if (annualReportView.offsetWidth > 0 && annualReportView.offsetHeight > 0) {
-                        // Fallback to view if container not found
-                        targetEl = annualReportView;
-                        captureType = 'annual-report';
-                        debugLog('Found annual report view (fallback):', annualReportView.offsetWidth, 'x', annualReportView.offsetHeight);
-                    }
-                }
-                
-                // Method 2: Check for active year view - capture just the active year view
-                if (!targetEl) {
-                    const yearView = document.querySelector('.year-view.active');
-                    if (yearView && yearView.offsetWidth > 0 && yearView.offsetHeight > 0) {
-                        targetEl = yearView;
-                        captureType = 'year-view';
-                        debugLog('Found year view:', targetEl.offsetWidth, 'x', targetEl.offsetHeight);
-                    }
-                }
-                
-                // Method 3: Try results view
-                if (!targetEl) {
-                    const resultsView = document.getElementById('results-view');
-                    if (resultsView && resultsView.offsetWidth > 0 && resultsView.offsetHeight > 0) {
-                        targetEl = resultsView;
-                        captureType = 'results-view';
-                        debugLog('Found results view:', resultsView.offsetWidth, 'x', resultsView.offsetHeight);
-                    }
-                }
-                
-                // Method 4: Fallback to wrapper
-                if (!targetEl) {
-                    const wrapper = document.getElementById('journey-wrapper');
-                    if (wrapper && wrapper.offsetWidth > 0 && wrapper.offsetHeight > 0) {
-                        targetEl = wrapper;
-                        captureType = 'wrapper';
-                        debugLog('Found wrapper:', wrapper.offsetWidth, 'x', wrapper.offsetHeight);
-                    }
-                }
-                
-                if (!targetEl) {
-                    alert('没有可导出的内容\nNo content to export');
-                    return;
-                }
-                
-                // Force element to be visible and get accurate dimensions
-                targetEl.style.display = 'block';
-                targetEl.style.visibility = 'visible';
-                
-                // Wait a bit more after ensuring visibility
-                await new Promise(resolve => setTimeout(resolve, 200));
-                
-                // Get dimensions - use FIXED dimensions from config for consistency
+                const { element: targetEl, type: captureType, page: currentPageNum } = target;
                 let width, height;
                 const isAnnualReport = captureType === 'annual-report';
-                
-                // Determine current active page for annual report
-                const activeDot = document.querySelector('.page-dot.active');
-                const currentPageNum = activeDot ? activeDot.dataset.page : '1';
-                
                 if (isAnnualReport) {
                     // Standard size at 2x. The clone can grow for long titles.
                     width = EXPORT_CONFIG.annualReport.width;   // 621px → 1242px output
@@ -4281,47 +4308,22 @@
                 ctx.fillText(watermark, canvas.width - 20, canvas.height - 15);
                 ctx.restore();
                 
-                const year = document.querySelector('.year-tab.active')?.dataset?.year || 
-                             document.querySelector('.annual-report-tab.active')?.dataset?.year?.replace('annual-', '') || 
-                             CONFIG.REPORT_YEAR;
-                
                 // Check if iOS
                 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || 
                               (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
                 
                 if (isIOS) {
-                    await shareOrPreview(canvas, year, overlay);
+                    await shareOrPreview(canvas, target, overlay);
                 } else {
-                    // Desktop - use blob download
-                    canvas.toBlob((blob) => {
-                        if (!blob) {
-                            alert('导出失败\nExport failed');
-                            return;
-                        }
-                        const url = URL.createObjectURL(blob);
-                        const link = document.createElement('a');
-                        link.download = `AO3-Journey-${year}.png`;
-                        link.href = url;
-                        document.body.appendChild(link);
-                        link.click();
-                        document.body.removeChild(link);
-                        URL.revokeObjectURL(url);
-                    }, 'image/png');
+                    await downloadCanvas(canvas, target.basename + '.png');
                 }
-                
                 debugLog('Export complete!');
             } catch (err) {
                 console.error('Export failed:', err);
                 debugLog('Export error:', err.message, err.stack);
                 alert('导出失败: ' + err.message);
             } finally {
-                // Remove export mode
-                const wrapper = document.getElementById('journey-wrapper');
-                wrapper?.classList.remove('export-mode');
-                
-                exportBtn.disabled = false;
-                exportBtn.textContent = '📷 导出';
-                exportInProgress = false;
+                target.finish();
             }
         };
         exportBtn.addEventListener('click', handleExport);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: English Edition
 // @namespace    http://tampermonkey.net/
-// @version      1.0.5
+// @version      1.0.6
 // @author       No21-lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -35,7 +35,6 @@
         REPORT_YEAR: 2026,
         REQUEST_DELAY: 1300, // Delay between requests (ms) to respect AO3's servers
         OVERLAP_COUNT: 8, // Consecutive matching entries before reusing older activity
-        MAX_INBOX_PAGES: 100, // Maximum inbox pages to scan
         DEBUG_MODE: false, // Set to true to see detailed logs in console
     };
     
@@ -1773,6 +1772,21 @@
         return { items, add, reuseTail };
     }
 
+    // Verify the merged order, not old page numbers: new visits can shift every boundary.
+    async function checkHistorySamples(items, pageSize, throughPage, total, read) {
+        if (!pageSize || Math.ceil(items.size / pageSize) !== total) return false;
+        const middle = Math.ceil((throughPage + total) / 2);
+        const ordered = Array.from(items.values());
+        for (const page of new Set([middle, total])) {
+            const sample = await read(page);
+            const expected = ordered.slice((page - 1) * pageSize, page * pageSize);
+            if (sample.total !== total || JSON.stringify(sample.items) !== JSON.stringify(expected)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     async function runScan(db, username, forceFullScan, savedCache, revision) {
         const previous = await readState(db, 'progress');
         let progress;
@@ -1848,7 +1862,7 @@
 
         const profile = location.origin + '/users/' + encodeURIComponent(username);
         const pageCounts = {};
-        async function scanPages(section, start, end, parse, consume, reuseTail) {
+        async function scanPages(section, start, end, parse, consume, reuseTail, verifyTail) {
             let total = 1;
             const label = page => 'Scanning ' + section + ' · page ' + page;
             const read = page => request(label(page), start + (end - start) * (page - 1) / total,
@@ -1904,18 +1918,18 @@
                 }
                 if (!resume || page >= saved.length) total = Math.max(total, result.total);
                 pageCounts[section] = total;
-                const capped = section === 'inbox' && total > CONFIG.MAX_INBOX_PAGES;
-                if (capped) total = CONFIG.MAX_INBOX_PAGES;
                 for (const item of result.items) consume(item);
                 if (resume && page === 1 && additions) {
                     // The newly pushed-off rows precede the saved second page.
                     for (const item of saved[0].items.slice(-additions)) consume(item);
                 }
 
-                // A smaller list can indicate deletions. Rebuild it instead of
-                // merging stale rows. Also respect the inbox's page limit.
+                // A smaller list can indicate deletions. Never merge a shortened feed.
                 const previousTotal = cache?.pageCounts?.[section];
-                if (page < total && !capped && previousTotal && total >= previousTotal && reuseTail?.()) break;
+                if (page < total && previousTotal && total >= previousTotal && reuseTail?.()) {
+                    if (verifyTail) await verifyTail(first.items.length, page, total, read);
+                    break;
+                }
             }
         }
 
@@ -1943,13 +1957,28 @@
         }
 
         const compatible = cache?.format === SCAN_FORMAT;
-        const inbox = feedMerger(compatible ? cache.comments : null);
+        // 1.0.5 recorded the true page count but stopped after 100 pages.
+        // A truncated snapshot cannot supply the missing tail, even if the head matches.
+        const completeInbox = compatible && (cache.inboxComplete || cache.pageCounts?.inbox <= 100);
+        const inbox = feedMerger(completeInbox ? cache.comments : null);
         if (works.size) {
             await scanPages('inbox', 20, 45, doc => readComments(doc, username),
                 inbox.add, inbox.reuseTail);
         }
-        const history = feedMerger(compatible ? cache.readings : null);
-        await scanPages('readings', 45, 98, readHistory, history.add, history.reuseTail);
+        const history = feedMerger(compatible && !progress.rebuildHistory ? cache.readings : null);
+        await scanPages('readings', 45, 98, readHistory, history.add, history.reuseTail,
+            async (pageSize, page, total, read) => {
+                if (await checkHistorySamples(history.items, pageSize, page, total, read)) return;
+                // Don't commit a suspect merge. Resuming must fetch the remaining history
+                // instead of repeatedly stopping at the same eight matching records.
+                progress.rebuildHistory = true;
+                progress.label = 'Reading history changed';
+                progress.savedAt = Date.now();
+                await commitScan(db, revision, state => state.put(progress, 'progress'));
+                const error = new Error('Reading history changed. Showing the saved report. Click Refresh for a full scan or reopen and resume to recheck history.');
+                error.name = 'HistoryMismatch';
+                throw error;
+            });
 
         const snapshot = {
             format: SCAN_FORMAT,
@@ -1957,6 +1986,7 @@
             savedAt: Date.now(),
             pageCounts,
             works,
+            inboxComplete: true,
             comments: inbox.items,
             readings: history.items
         };
@@ -2385,6 +2415,10 @@
             status.textContent = 'Updated · ' + savedTime(snapshot);
         } catch (error) {
             console.error('[AO3 Journey] Scan paused:', error);
+            if (error.name === 'HistoryMismatch') {
+                status.textContent = error.message;
+                return;
+            }
             const detail = error.name === 'QuotaExceededError'
                 ? 'Browser storage is full. Free space before retrying.'
                 : error.message;
@@ -2759,6 +2793,7 @@
         }
         
         function goToPage(page) {
+            if (document.getElementById('export-journey').disabled) return;
             currentPage = Math.max(1, Math.min(page, pageCount));
             const offset = (currentPage - 1) * -100;
             track.style.transform = `translateX(${offset}%)`;
@@ -3230,39 +3265,61 @@
                     });
                 }
                 
-    /**
-     * Find the best element to capture for export
-     */
-    function findExportTarget() {
-        // Priority order for what to capture
-        const candidates = [
-            { selector: '.annual-report-view.active', name: 'annual-report' },
-            { selector: '.year-view.active', name: 'year-view' },
-            { selector: '#results-view', name: 'results' },
-            { selector: '#journey-wrapper', name: 'wrapper' }
-        ];
-        
-        for (const { selector, name } of candidates) {
-            const el = document.querySelector(selector);
-            if (el && el.offsetWidth > 50 && el.offsetHeight > 50) {
-                // For annual report, capture the container directly for cleaner export (no white edge)
-                if (name === 'annual-report') {
-                    const container = document.querySelector('.annual-report-container');
-                    if (container && container.offsetWidth > 50) {
-                        return { element: container, type: name };
-                    }
-                }
-                // For year views, capture the active year view directly
-                if (name === 'year-view') {
-                    // Return the year-view.active directly for cleaner export
-                    return { element: el, type: name };
-                }
-                return { element: el, type: name };
-                    }
-                }
-        return null;
+    // Snapshot the selection before loading fonts or html2canvas. A reader-only
+    // report also uses page 1, so the dot number alone cannot identify the card.
+    function beginExport(button) {
+        if (button.disabled) return null;
+        const wrapper = document.getElementById('journey-wrapper');
+        const view = wrapper.querySelector('.annual-report-view.active, .year-view.active');
+        if (!view) {
+            alert('Open a report before exporting.');
+            return null;
+        }
+        const annual = view.classList.contains('annual-report-view');
+        const element = annual ? view.querySelector('.annual-report-container') : view;
+        const year = view.dataset.year.replace(/^annual-/, '');
+        const page = view.querySelector('.page-dot.active')?.dataset.page || '1';
+        const card = annual && view.querySelector(`.report-page[data-page="${page}"] .report-section`);
+        if (!element || (annual && !card)) {
+            alert('Open a report before exporting.');
+            return null;
+        }
+        const kind = annual ? (card.classList.contains('creator') ? 'Creator' : 'Reader') : 'Summary';
+        const message = document.createElement('div');
+        message.setAttribute('role', 'status');
+        message.setAttribute('data-html2canvas-ignore', 'true');
+        message.textContent = '⏳ Generating image…';
+        message.style.cssText = `position:fixed;top:max(12px, env(safe-area-inset-top));left:50%;
+            transform:translateX(-50%);padding:10px 16px;border-radius:12px;z-index:1000002;
+            background:${THEME.honey};color:${THEME.ink};font:15px/1.4 system-ui;white-space:nowrap;`;
+        wrapper.parentNode.appendChild(message);
+
+        // Capture events for browsers without inert, including older Safari.
+        const events = ['click', 'touchstart', 'touchmove', 'touchend', 'mousedown', 'keydown'];
+        const block = event => {
+            event.stopPropagation();
+            if (event.cancelable) event.preventDefault();
+        };
+        for (const event of events) wrapper.addEventListener(event, block, { capture: true, passive: false });
+        wrapper.setAttribute('aria-busy', 'true');
+        wrapper.setAttribute('inert', '');
+        button.disabled = true;
+        const scrollTop = wrapper.parentNode.scrollTop;
+        return {
+            element, year, page, type: annual ? 'annual-report' : 'year-view',
+            basename: `AO3-Journey-${year}-${kind}`,
+            finish() {
+                wrapper.classList.remove('export-mode');
+                for (const event of events) wrapper.removeEventListener(event, block, true);
+                wrapper.removeAttribute('inert');
+                wrapper.removeAttribute('aria-busy');
+                message.remove();
+                button.disabled = false;
+                wrapper.parentNode.scrollTop = scrollTop;
+            }
+        };
     }
-    
+
     /**
      * Add watermark to canvas
      */
@@ -3286,26 +3343,23 @@
     /**
      * Download canvas as image file
      */
-    function downloadCanvas(canvas, filename) {
-        const mimeType = EXPORT_CONFIG.format === 'jpeg' ? 'image/jpeg' : 'image/png';
-        const quality = EXPORT_CONFIG.format === 'jpeg' ? EXPORT_CONFIG.quality : undefined;
-        
-        canvas.toBlob((blob) => {
-            if (!blob) {
-                throw new Error('Failed to create image blob');
-            }
-            const url = URL.createObjectURL(blob);
-            const link = document.createElement('a');
+    async function downloadCanvas(canvas, filename) {
+        const mime = EXPORT_CONFIG.format === 'jpeg' ? 'image/jpeg' : 'image/png';
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, mime, EXPORT_CONFIG.quality));
+        if (!blob) throw new Error('Failed to create image blob');
+        const link = document.createElement('a');
+        const url = URL.createObjectURL(blob);
+        try {
             link.download = filename;
             link.href = url;
             document.body.appendChild(link);
             link.click();
-            document.body.removeChild(link);
-            URL.revokeObjectURL(url);
-            debugLog('Export complete:', filename);
-        }, mimeType, quality);
+        } finally {
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
     }
-    
+
     /**
      * Inject export-safe styles into cloned document
      * This is critical because html2canvas clones the DOM and we need to ensure
@@ -3691,28 +3745,11 @@
      * Main export function - simplified with export-mode class
      */
     async function exportJourney(exportBtn) {
-        exportBtn.disabled = true;
-        exportBtn.textContent = '⏳ Exporting...';
-        
+        const target = beginExport(exportBtn);
+        if (!target) return;
         const wrapper = document.getElementById('journey-wrapper');
-        
         try {
-            // Check if on confirmation page
-            if (document.querySelector('.report-confirm-view.active')) {
-                alert('Please click "Yes, Continue" first to view the report');
-                return;
-            }
-            
-            // Load html2canvas
             await loadHtml2Canvas();
-                        
-            // Find target element
-            const target = findExportTarget();
-            if (!target) {
-                alert('No content to export');
-                return;
-                        }
-                        
             debugLog('Export target:', target.type, target.element);
             
             // Scroll to top and wait for render
@@ -3767,10 +3804,8 @@
                         clonedWrapper.classList.add('export-mode');
                         }
                         
-                    // Determine which page is currently visible (check active dot)
-                    const activeDot = document.querySelector('.page-dot.active');
-                    const currentPageNum = activeDot ? activeDot.dataset.page : '1';
-                    
+                    const currentPageNum = target.page;
+
                     // Mark the current page as export-active in cloned doc
                     const clonedPages = clonedDoc.querySelectorAll('.report-page');
                     clonedPages.forEach(page => {
@@ -3919,25 +3954,14 @@
             // Add watermark
             addWatermark(canvas, getLoggedInUsername());
                 
-            // Generate filename
-                const year = document.querySelector('.year-tab.active')?.dataset?.year || 
-                             document.querySelector('.annual-report-tab.active')?.dataset?.year?.replace('annual-', '') || 
-                         CONFIG.REPORT_YEAR;
             const ext = EXPORT_CONFIG.format === 'jpeg' ? 'jpg' : 'png';
-            
-            // Download
-            downloadCanvas(canvas, `AO3-Journey-${year}.${ext}`);
-                
-            } catch (err) {
+            await downloadCanvas(canvas, target.basename + '.' + ext);
+        } catch (err) {
             console.error('[AO3 Journey] Export failed:', err);
-            debugLog('Export error details:', err.message, err.stack);
-                alert('Export failed: ' + err.message);
-            } finally {
-            // Always clean up export mode
-            wrapper?.classList.remove('export-mode');
-                exportBtn.disabled = false;
-                exportBtn.textContent = '📷 Export';
-            }
+            alert('Export failed: ' + err.message);
+        } finally {
+            target.finish();
+        }
     }
 
     // Measure the active card at the PNG width, independently of the device.
