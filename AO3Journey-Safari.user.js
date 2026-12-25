@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.1
+// @version      1.0.2
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -458,7 +458,8 @@
             left: 0;
             width: 100vw;
             height: 100vh;
-            height: -webkit-fill-available; /* iOS Safari fix */
+            height: -webkit-fill-available;
+            height: 100dvh; /* Follow the visible area as Safari's toolbars move. */
             background: radial-gradient(ellipse at center, ${THEME.paper} 10%, ${THEME.cream} 74%, #ffefc8 100%);
             z-index: 1000000;
             display: none;
@@ -814,7 +815,6 @@
             white-space: nowrap;
         }
         .year-view .year-brand img { width: 32px; height: 22px; margin: 0 5px 0 0; }
-        .year-view .year-brand-short { display: none; }
 
         .year-view .stats-grid {
             display: grid;
@@ -900,15 +900,22 @@
                 flex-basis: 100%;
                 font-size: 13px;
             }
-            .year-view:not(.year-export) .year-brand-full { display: none; }
-            .year-view:not(.year-export) .year-brand-short { display: inline; }
-            .year-view:not(.year-export) .year-brand img { width: 26px; height: 18px; }
+            .year-view:not(.year-export) .year-brand {
+                font-size: 13px;
+                margin-right: 6px;
+                white-space: normal;
+            }
+            .year-view:not(.year-export) .year-brand img { width: 24px; height: 17px; }
             .year-view:not(.year-export) .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 9px; }
             .year-view:not(.year-export) .stat-box:nth-child(3) { border: 0; }
             .year-view:not(.year-export) .stat-value { font-size: 21px; }
             .year-view:not(.year-export) .stat-value.long-number { font-size: 16px; }
             .year-view:not(.year-export) .list-item { font-size: 16px; }
             .year-view:not(.year-export) .list-item-value { font-size: 14px; }
+        }
+        @media (max-width: 419px) {
+            .year-view:not(.year-export) .year-brand-full { width: 5em; }
+            .year-view:not(.year-export) .section-title { font-size: clamp(15px, 4.5vw, 18px); }
         }
 
         .empty-state {
@@ -1510,66 +1517,77 @@
         @media (max-width: 480px) {
             .report-header {
                 padding-top: 15px !important;
+                margin-bottom: 8px;
             }
             .report-year {
-                font-size: 42px !important;
+                margin-bottom: 3px;
+                font-size: 36px !important;
             }
             .report-subtitle {
                 font-size: 13px !important;
                 letter-spacing: 2px !important;
-                margin-bottom: 15px !important;
+                margin-bottom: 6px !important;
             }
             .years-badge {
+                overflow-wrap: anywhere;
+                max-width: 100%;
+                box-sizing: border-box;
                 font-size: 13px !important;
-                padding: 8px 16px !important;
-                margin-bottom: 12px !important;
+                padding: 5px 10px !important;
+                margin-bottom: 0 !important;
                 text-align: center !important;
             }
             .years-badge .report-number {
-                font-size: 1.2em !important;
+                font-size: 1.12em !important;
             }
             .report-section {
-                padding: 14px 12px !important;
-                margin-bottom: 10px !important;
+                padding: 10px !important;
+                margin-bottom: 6px !important;
                 border-radius: 10px !important;
             }
             .report-text {
-                font-size: 14px !important;
-                line-height: 1.7 !important;
-                margin-bottom: 8px !important;
-                word-break: break-word !important;
-                overflow-wrap: break-word !important;
+                font-size: clamp(13px, 3.33vw, 14px) !important;
+                line-height: 1.5 !important;
+                margin-bottom: 6px !important;
+                overflow-wrap: anywhere;
             }
+            .report-text:last-child { margin-bottom: 0 !important; }
             .report-highlight {
-                font-size: 1.1em !important;
+                font-size: 1.06em !important;
             }
             .report-number {
-                font-size: 1.2em !important;
+                font-size: 1.12em !important;
             }
             .report-emoji {
                 font-size: 1em !important;
             }
             .report-divider {
-                margin: 10px 0 !important;
+                margin: 5px 0 !important;
             }
             .arm-emoji {
                 display: none !important;
             }
             .report-footer {
-                margin-top: 12px !important;
-                padding: 10px 15px 15px 15px !important;
+                margin-top: 0 !important;
+                padding: 4px 8px !important;
             }
+            .report-decoration { margin-bottom: 3px; }
+            .report-decoration-end { margin-top: 3px; font-size: 16px; }
             .report-quote {
+                margin-bottom: 5px;
                 font-size: 14px !important;
             }
             .report-blessing {
-                font-size: 18px !important;
+                font-size: 16px !important;
             }
             .annual-report-wrapper {
                 padding: 0 !important;
                 background: ${THEME.paper} !important;
             }
             .annual-report-container {
+                -webkit-text-size-adjust: 100%;
+                text-size-adjust: 100%;
+                line-height: 1.35;
                 padding: 5px 0 8px 0 !important;
                 min-height: auto !important;
             }
@@ -1585,27 +1603,17 @@
                 margin-bottom: 6px !important;
             }
             .page-indicators {
-                padding: 8px 0 5px 0 !important;
+                padding: 4px 0 !important;
             }
             .page-dot {
                 width: 8px !important;
                 height: 8px !important;
             }
-            .swipe-hint {
+            .swipe-hint:not(.hidden) {
                 font-size: 10px !important;
                 padding: 3px 0 !important;
             }
-            .report-text {
-                font-size: 15px !important;
-                line-height: 1.7 !important;
-                margin-bottom: 10px !important;
-                word-break: break-word !important;
-                overflow-wrap: break-word !important;
-            }
-            .report-divider {
-                margin: 12px 0 !important;
-            }
-            
+
             /* Year tabs smaller */
             .year-tab {
                 padding: 6px 12px !important;
@@ -2867,7 +2875,6 @@
             <span class="year-brand">
                 <img src="/images/ao3_logos/logo_42.png" alt="">
                 <span class="year-brand-full">Archive of Our Own</span>
-                <span class="year-brand-short">AO3</span>
             </span>
             <span class="year-heading">
                 <span>${title}</span>
