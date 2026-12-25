@@ -749,118 +749,155 @@
             to { opacity: 1; transform: translateY(0); }
         }
         
-        .section-card {
-            background: ${THEME.paper};
-            padding: 20px;
-            border-radius: 16px;
-            border: 1px solid ${THEME.line};
-            margin-bottom: 15px;
+        /* Numbered years keep the red and teal palette, independent of the annual report. */
+        .year-view .section-card {
+            --year-accent: #990000;
+            --year-ink: #9b1c23;
+            --year-line: #f0d8d8;
+            --year-tint: #fff0f0;
+            background: #fffafa;
+            color: #28242a;
+            padding: 14px 15px 15px;
+            margin-bottom: 12px;
+            border: 1px solid var(--year-line);
+            border-top: 4px solid var(--year-accent);
+            border-radius: 14px;
             box-sizing: border-box;
-            box-shadow: 4px 4px 12px rgba(126, 73, 10, 0.1);
+            font-variant-numeric: tabular-nums;
         }
-        .section-card:last-child {
-            margin-bottom: 0;
+        .year-view .section-card.reader {
+            --year-accent: #2a9d8f;
+            --year-ink: #116f66;
+            --year-line: #d0e9e4;
+            --year-tint: #e5f6f1;
+            background: #f8fffd;
         }
-        .section-card.creator {
-            border-left: 4px solid ${THEME.orange};
-            background: linear-gradient(135deg, ${THEME.paper} 0%, ${THEME.peach} 100%);
-        }
-        .section-card.reader {
-            border-left: 4px solid ${THEME.gold};
-            background: linear-gradient(135deg, ${THEME.paper} 0%, ${THEME.butter} 100%);
-        }
-        
-        .section-title {
-            font-size: 16px;
-            font-weight: 700;
-            text-transform: none;
-            letter-spacing: 0.5px;
-            margin: 0 0 20px 0;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-        .section-card.creator .section-title { color: ${THEME.accent}; }
-        .section-card.reader .section-title { color: ${THEME.ochre}; }
-        
-        .stats-grid {
-            display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 15px;
-            margin-bottom: 25px;
-        }
-        
-        .stat-box {
-            background: rgba(231, 151, 31, 0.10);
-            padding: 15px;
-            border-radius: 12px;
-        }
-        .stat-label {
-            font-size: 12px;
-            color: ${THEME.muted};
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            margin-bottom: 6px;
-            font-weight: 600;
-        }
-        .stat-value {
-            font-size: 28px;
-            font-weight: 700;
-            color: ${THEME.ink};
-            line-height: 1;
-        }
-        
-        .subsection-label {
-            font-size: 14px;
-            font-weight: 600;
-            color: ${THEME.ink};
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            margin: 20px 0 10px 0;
-            padding-top: 15px;
-            border-top: 1px solid ${THEME.line};
-        }
-        .list-item {
+        .year-view .section-card:last-child { margin-bottom: 0; }
+        .year-view .section-title {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            padding: 10px 0;
-            border-bottom: 1px solid ${THEME.line};
-            font-size: 13px;
-        }
-        .list-item:last-child {
-            border-bottom: none;
-        }
-        
-        .list-item-title {
-            color: ${THEME.ink};
-            font-weight: 600;
-            flex: 1;
-            margin-right: 10px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        
-        .list-item-value {
-            color: ${THEME.accent};
+            font-family: inherit;
             font-weight: 700;
+            font-size: 21px;
+            line-height: 1.35;
+            color: var(--year-accent);
+            margin: 0 0 11px;
+            padding: 0;
+            border: 0;
+            background: none;
+            text-transform: none;
+        }
+        .year-view .year-heading {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+            min-width: 0;
+            overflow-wrap: anywhere;
+        }
+        .year-view .year-heading > span { margin-right: 10px; }
+        .year-view .year-heading small { font-size: 14px; font-weight: 500; color: #615b60; }
+        .year-view .year-brand {
+            display: flex;
+            flex: none;
+            align-items: center;
+            margin-left: 6px;
+            font: 16px/1.2 Georgia, serif;
+            color: #900;
             white-space: nowrap;
         }
-        .section-card.reader .list-item-value {
-            color: ${THEME.ochre};
+        .year-view .year-brand img { width: 32px; height: 22px; margin: 0 5px 0 0; }
+        .year-view .year-brand-short { display: none; }
+
+        .year-view .stats-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1.22fr) minmax(0, 1.2fr) minmax(0, 1fr);
+            padding: 10px 0;
+            border-radius: 9px;
+            background: var(--year-tint);
         }
-        
-        .work-link {
-            color: ${THEME.ink} !important;
-            font-weight: 600;
+        .year-view .stat-box { display: flex; flex-direction: column; text-align: center; padding: 1px 2px; overflow-wrap: anywhere; }
+        .year-view .stat-box + .stat-box { border-left: 1px solid var(--year-line); }
+        .year-view .stat-label { font-size: 13px; line-height: 1.35; color: #4e4748; margin-bottom: 4px; }
+        .year-view .stat-value { margin-top: auto; font-size: 24px; font-weight: 700; line-height: 1.24; color: var(--year-ink); }
+        .year-view .stat-value.long-number { font-size: 18px; }
+        .year-view .subsection-label {
+            display: flex;
+            align-items: center;
+            margin: 6px 0 4px;
+            padding-top: 8px;
+            border-top: 1px solid var(--year-line);
+            color: var(--year-ink);
+            font-size: 18px;
+            font-weight: 700;
+            line-height: 1.5;
+        }
+        .year-view .stats-grid + .subsection-label { border-top: 0; margin-top: 4px; }
+        .year-view .subsection-label img { width: 17px; height: 17px; margin: 0 6px 0 0; }
+
+        /* Keep the counts together. Let even unbroken work names wrap in full. */
+        .year-view .list-item {
+            display: flex;
+            align-items: baseline;
+            flex-wrap: wrap;
+            font-size: 17px;
+            line-height: 1.45;
+            padding: 3px 0;
+        }
+        .year-view .list-item-title {
+            flex: 1 1 6em;
+            min-width: 0;
+            margin-right: 8px;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            font-weight: 500;
+            color: #28242a;
+        }
+        .year-view a.work-link {
+            color: #28242a !important;
+            background: none;
             text-decoration: none;
-            transition: color 0.2s;
+            border: 0;
         }
-        .work-link:hover {
-            color: ${THEME.accent} !important;
+        .year-view a.work-link:hover { color: var(--year-ink) !important; text-decoration: underline; }
+        .year-view .list-item-value {
+            margin-left: auto;
+            font-size: 16px;
+            font-weight: 650;
+            color: var(--year-ink);
+            white-space: nowrap;
         }
-        
+        .year-view .list-item-value img { width: 15px; height: 15px; vertical-align: -1px; margin: 0 3px 0 0; }
+        .year-view .list-item-value img + img { margin-left: 9px; }
+        .year-view .year-tags { display: flex; flex-wrap: wrap; margin: 0 -3px -3px; }
+        .year-view .year-tags .list-item {
+            max-width: calc(100% - 6px);
+            box-sizing: border-box;
+            font-size: 14px;
+            padding: 4px 6px;
+            margin: 3px;
+            background: var(--year-tint);
+            border-radius: 6px;
+        }
+        .year-view .year-tags .list-item-title { flex: 0 1 auto; margin-right: 5px; }
+        .year-view .year-tags .list-item-value { font-size: 13px; }
+        .year-view .empty-state { padding: 6px 0; font-size: 14px; }
+
+        /* The export always has 540px available, even on a narrow phone. */
+        @media (max-width: 575px) {
+            .year-view:not(.year-export) .section-card { padding: 12px; }
+            .year-view:not(.year-export) .section-title { font-size: 18px; }
+            .year-view:not(.year-export) .year-brand-full { display: none; }
+            .year-view:not(.year-export) .year-brand-short { display: inline; }
+            .year-view:not(.year-export) .year-brand img { width: 26px; height: 18px; }
+            .year-view:not(.year-export) .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 9px; }
+            .year-view:not(.year-export) .stat-box:nth-child(3) { border: 0; }
+            .year-view:not(.year-export) .stat-value { font-size: 21px; }
+            .year-view:not(.year-export) .stat-value.long-number { font-size: 16px; }
+            .year-view:not(.year-export) .list-item { font-size: 16px; }
+            .year-view:not(.year-export) .list-item-value { font-size: 14px; }
+        }
+
         .empty-state {
             color: ${THEME.muted};
             font-size: 12px;
@@ -1565,39 +1602,6 @@
                 gap: 5px !important;
                 padding: 0 10px 8px 10px !important;
             }
-            
-            /* Section cards smaller */
-            .section-card {
-                padding: 12px !important;
-                margin-bottom: 10px !important;
-            }
-            .section-title {
-                font-size: 14px !important;
-                margin-bottom: 12px !important;
-            }
-            .stats-grid {
-                gap: 8px !important;
-                margin-bottom: 15px !important;
-            }
-            .stat-box {
-                padding: 10px !important;
-            }
-            .stat-label {
-                font-size: 10px !important;
-            }
-            .stat-value {
-                font-size: 22px !important;
-            }
-            .list-item {
-                font-size: 12px !important;
-                padding: 8px 0 !important;
-            }
-            .subsection-label {
-                font-size: 12px !important;
-                font-weight: 600 !important;
-                color: ${THEME.ink} !important;
-                margin: 12px 0 8px 0 !important;
-            }
         }
         
         /* iOS/Safari specific adjustments */
@@ -1821,29 +1825,6 @@
         #journey-wrapper.year-selected #journey-content {
             padding: 16px 20px 20px;
         }
-        .year-view .section-card:last-child {
-            margin-bottom: 0 !important;
-        }
-        .year-view .stat-label, .year-view .subsection-label {
-            text-transform: none;
-            letter-spacing: normal;
-        }
-        .year-view .list-item-value, .year-view .stat-value {
-            font-variant-numeric: tabular-nums;
-        }
-        .year-view .stats-grid {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            margin-bottom: 16px !important;
-        }
-        .year-view .stat-box, .year-view .section-title {
-            min-width: 0;
-            overflow-wrap: anywhere;
-        }
-        .year-view .stats-grid + .subsection-label {
-            border-top: 0;
-            padding-top: 0;
-            margin-top: 0 !important;
-        }
         @media (max-width: 600px) {
             #journey-wrapper.year-selected #year-tabs {
                 padding: 0 !important;
@@ -1855,9 +1836,6 @@
             #journey-wrapper.year-selected #journey-content {
                 padding: 12px;
             }
-            .year-view .stat-value {
-                font-size: clamp(16px, 5vw, 22px) !important;
-            }
         }
 
         /* html2canvas measures this fixed-width copy after reflow. */
@@ -1867,39 +1845,10 @@
             top: 0;
             left: 0;
             box-sizing: border-box;
-            padding: 14px 14px 34px;
+            padding: 12px 12px 16px;
             margin: 0;
             animation: none;
-            background: ${THEME.paper};
-        }
-        .year-export .section-card {
-            padding: 16px !important;
-            margin-bottom: 14px !important;
-            background: ${THEME.paper};
-            box-shadow: none;
-        }
-        .year-export .section-card.creator { background: ${THEME.peach}; }
-        .year-export .section-card.reader { background: ${THEME.butter}; }
-        .year-export .section-title {
-            font-size: 16px !important;
-            margin-bottom: 14px !important;
-        }
-        .year-export .stats-grid { gap: 10px !important; }
-        .year-export .stat-box { padding: 12px !important; }
-        .year-export .stat-label { font-size: 12px !important; }
-        .year-export .stat-value { font-size: 24px !important; }
-        .year-export .subsection-label {
-            margin: 14px 0 8px !important;
-            padding-top: 12px;
-            font-size: 13px !important;
-        }
-        .year-export .list-item {
-            padding: 8px 0 !important;
-            font-size: 13px !important;
-        }
-        .year-export .list-item-title {
-            white-space: normal;
-            overflow-wrap: anywhere;
+            background: white;
         }
     `;
 
@@ -2900,6 +2849,43 @@
     // ==================== RENDERING ====================
     // (Same rendering functions as Tampermonkey version)
 
+    function yearHeading(title, username) {
+        return `<h3 class="section-title">
+            <span class="year-heading">
+                <span>${title}</span>
+                ${username ? `<small>${escapeHtml(username)}</small>` : ''}
+            </span>
+            <span class="year-brand">
+                <img src="/images/ao3_logos/logo_42.png" alt="">
+                <span class="year-brand-full">Archive of Our Own</span>
+                <span class="year-brand-short">AO3</span>
+            </span>
+        </h3>`;
+    }
+
+    function yearNumber(value) {
+        const text = value.toLocaleString();
+        return `<div class="stat-value${text.length > 9 ? ' long-number' : ''}">${text}</div>`;
+    }
+
+    // Local line icons keep the subsection labels consistent in PNG exports.
+    const YEAR_ICONS = {
+        trophy: '<path d="M8 3h8v9a4 4 0 0 1-8 0zM8 5H3v2a5 5 0 0 0 5 5m8-7h5v2a5 5 0 0 1-5 5m-4 4v5m-4 0h8"/>',
+        readers: '<circle cx="9" cy="8" r="4"/><path d="M2 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1m0-16a4 4 0 0 1 0 8m2 3q4 1 4 5"/>',
+        circles: '<circle cx="9" cy="10" r="7"/><circle cx="15" cy="14" r="7"/>',
+        heart: '<path d="M12 21L4 13C-3 5 7 0 12 7 17 0 27 5 20 13Z"/>',
+        book: '<path d="M12 6Q6 3 2 5v14q4-2 10 1 6-3 10-1V5q-4-2-10 1v14"/>',
+        tag: '<path d="M3 3h9l10 10-9 9L3 12z"/><circle cx="8" cy="8" r="1"/>',
+        kudos: '<path fill="#a92136" d="M12 21L4 13C-3 5 7 0 12 7 17 0 27 5 20 13Z"/>',
+        comments: '<path d="M5 18A9 8 0 1 1 10 20L4 22z"/><path d="M8 10h8m-8 4h5"/>'
+    };
+
+    function yearIcon(name, color, alt = '') {
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+            fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${YEAR_ICONS[name]}</svg>`;
+        return `<img alt="${alt}" src="data:image/svg+xml,${encodeURIComponent(svg)}">`;
+    }
+
     function renderTopItems(obj, limit = 3, formatValue = null) {
         const sorted = Object.entries(obj)
             .sort((a, b) => b[1] - a[1])
@@ -3419,37 +3405,37 @@
                 <div lang="zh-CN" class="year-view ${isActive ? 'active' : ''}" data-year="${year}">
                     ${hasCreatorData ? `
                     <div class="section-card creator">
-                        <h3 class="section-title">✍️ ${username ? escapeHtml(username) + ' 的 ' : ''}${year} 年创作足迹</h3>
+                        ${yearHeading(`✍️ ${year} 年创作足迹`, username)}
                         
                         <div class="stats-grid">
                             <div class="stat-box">
-                                <div class="stat-label">创作或更新的作品</div>
-                                <div class="stat-value">${c.works.toLocaleString()}</div>
+                                <div class="stat-label">创作或更新</div>
+                                ${yearNumber(c.works)}
                             </div>
                             <div class="stat-box">
                                 <div class="stat-label">创作字数</div>
-                                <div class="stat-value">${c.words.toLocaleString()}</div>
+                                ${yearNumber(c.words)}
                             </div>
                             <div class="stat-box">
                                 <div class="stat-label">收到的赞</div>
-                                <div class="stat-value">${c.kudos.toLocaleString()}</div>
+                                ${yearNumber(c.kudos)}
                             </div>
                             <div class="stat-box">
                                 <div class="stat-label">收到的评论</div>
-                                <div class="stat-value">${c.comments.toLocaleString()}</div>
+                                ${yearNumber(c.comments)}
                             </div>
                         </div>
                         
-                        <div class="subsection-label">🏆 人气作品</div>
+                        <div class="subsection-label">${yearIcon('trophy', '#990000')}人气作品</div>
                         ${topWorks.length > 0 ? topWorks.map(w => `
                             <div class="list-item">
                                 <a href="${w.url}" class="work-link list-item-title" target="_blank">${escapeHtml(w.title)}</a>
-                                <span class="list-item-value">❤️ ${w.kudos.toLocaleString()}　💬 ${w.comments.toLocaleString()}</span>
+                                <span class="list-item-value">${yearIcon('kudos', '#a92136', '赞')}${w.kudos.toLocaleString()}${yearIcon('comments', '#a92136', '评论')}${w.comments.toLocaleString()}</span>
                             </div>
                         `).join('') : '<div class="empty-state">暂无作品</div>'}
                         
                         ${topCommenters.length > 0 || topKudosGivers.length > 0 ? `
-                        <div class="subsection-label">💕 常来互动的读者</div>
+                        <div class="subsection-label">${yearIcon('readers', '#990000')}常来互动的读者</div>
                         ${(() => {
                             const allSupporters = new Map();
                             topCommenters.forEach(([name, count]) => {
@@ -3468,53 +3454,53 @@
                             return sorted.map(([name, stats]) => `
                                 <div class="list-item">
                                     <span class="list-item-title">${escapeHtml(name)}</span>
-                                    <span class="list-item-value">💬 ${stats.comments.toLocaleString()}　❤️ ${stats.kudos.toLocaleString()}</span>
+                                    <span class="list-item-value">${yearIcon('comments', '#a92136', '评论')}${stats.comments.toLocaleString()}${yearIcon('kudos', '#a92136', '赞')}${stats.kudos.toLocaleString()}</span>
                                 </div>
                             `).join('');
                         })()}
                         ` : ''}
                         
-                        <div class="subsection-label">🎭 写得最多的圈子</div>
+                        <div class="subsection-label">${yearIcon('circles', '#990000')}写得最多的圈子</div>
                         ${renderTopItems(c.fandoms, 3, v => v.toLocaleString() + ' 字')}
                         
-                        <div class="subsection-label">💑 写得最多的 CP</div>
+                        <div class="subsection-label">${yearIcon('heart', '#990000')}写得最多的 CP</div>
                         ${renderTopItems(c.relationships, 3, v => v.toLocaleString() + ' 字')}
                         
-                        <div class="subsection-label">🏷️ 常用标签</div>
-                        ${renderTopItems(c.tags, 5, v => v.toLocaleString() + ' 篇')}
+                        <div class="subsection-label">${yearIcon('tag', '#990000')}常用标签</div>
+                        <div class="year-tags">${renderTopItems(c.tags, 5, v => v.toLocaleString() + ' 篇')}</div>
                     </div>
                     ` : ''}
                     
                     ${hasReaderData ? `
                     <div class="section-card reader">
-                        <h3 class="section-title">📖 ${username ? escapeHtml(username) + ' 的 ' : ''}${year} 年阅读足迹</h3>
+                        ${yearHeading(`📖 ${year} 年阅读足迹`, username)}
                         
                         <div class="stats-grid">
                             <div class="stat-box">
                                 <div class="stat-label">阅读篇数</div>
-                                <div class="stat-value">${r.fics.toLocaleString()}</div>
+                                ${yearNumber(r.fics)}
                             </div>
                             <div class="stat-box">
                                 <div class="stat-label">阅读字数</div>
-                                <div class="stat-value">${r.words.toLocaleString()}</div>
+                                ${yearNumber(r.words)}
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">“Yes, Continue” 次数</div>
-                                <div class="stat-value">${r.matureClicks.toLocaleString()}</div>
+                                <div class="stat-label">Yes, Continue 次数</div>
+                                ${yearNumber(r.matureClicks)}
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">作品访问次数</div>
-                                <div class="stat-value">${Object.values(r.workVisits).reduce((sum, w) => sum + w.visits, 0).toLocaleString()}</div>
+                                <div class="stat-label">访问次数</div>
+                                ${yearNumber(Object.values(r.workVisits).reduce((sum, w) => sum + w.visits, 0))}
                             </div>
                         </div>
                         
-                        <div class="subsection-label">🎭 读得最多的圈子</div>
+                        <div class="subsection-label">${yearIcon('circles', '#15796e')}读得最多的圈子</div>
                         ${renderTopItems(r.fandoms, 3, v => v.toLocaleString() + ' 篇')}
                         
-                        <div class="subsection-label">💑 读得最多的 CP</div>
+                        <div class="subsection-label">${yearIcon('heart', '#15796e')}读得最多的 CP</div>
                         ${renderTopItems(r.relationships, 3, v => v.toLocaleString() + ' 篇')}
                         
-                        <div class="subsection-label">👀 反复翻开的故事</div>
+                        <div class="subsection-label">${yearIcon('book', '#15796e')}反复翻开的故事</div>
                         ${topRevisited.length > 0 ? topRevisited.map(data => `
                             <div class="list-item">
                                 <a href="${data.url}" class="work-link list-item-title" target="_blank">${escapeHtml(data.title)}</a>
@@ -3522,7 +3508,7 @@
                             </div>
                         `).join('') : '<div class="empty-state">暂无阅读记录</div>'}
                         
-                        <div class="subsection-label">🏷️ 偏爱的梗</div>
+                        <div class="subsection-label">${yearIcon('tag', '#15796e')}偏爱的梗</div>
                         ${renderTopItems(r.tags, 5, v => v.toLocaleString() + ' 篇')}
                     </div>
                     ` : ''}
