@@ -379,19 +379,26 @@
             text-transform: none;
         }
         .year-view .year-heading {
+            justify-content: flex-end;
+            text-align: right;
             display: flex;
             flex-wrap: wrap;
             align-items: baseline;
             min-width: 0;
             overflow-wrap: anywhere;
         }
-        .year-view .year-heading > span { margin-right: 10px; }
-        .year-view .year-heading small { font-size: 14px; font-weight: 500; color: #615b60; }
+        .year-view .year-heading small {
+            order: -1;
+            margin-right: 10px;
+            font-size: 14px;
+            font-weight: 500;
+            color: #615b60;
+        }
         .year-view .year-brand {
             display: flex;
             flex: none;
             align-items: center;
-            margin-left: 6px;
+            margin-right: 8px;
             font: 16px/1.2 Georgia, serif;
             color: #900;
             white-space: nowrap;
@@ -477,6 +484,12 @@
         @media (max-width: 575px) {
             .year-view:not(.year-export) .section-card { padding: 12px; }
             .year-view:not(.year-export) .section-title { font-size: 18px; }
+            .year-view:not(.year-export) .year-heading small {
+                order: 1;
+                margin-right: 0;
+                flex-basis: 100%;
+                font-size: 13px;
+            }
             .year-view:not(.year-export) .year-brand-full { display: none; }
             .year-view:not(.year-export) .year-brand-short { display: inline; }
             .year-view:not(.year-export) .year-brand img { width: 26px; height: 18px; }
@@ -2334,14 +2347,14 @@
 
     function yearHeading(title, username) {
         return `<h3 class="section-title">
-            <span class="year-heading">
-                <span>${title}</span>
-                ${username ? `<small>${escapeHtml(username)}</small>` : ''}
-            </span>
             <span class="year-brand">
                 <img src="/images/ao3_logos/logo_42.png" alt="">
                 <span class="year-brand-full">Archive of Our Own</span>
                 <span class="year-brand-short">AO3</span>
+            </span>
+            <span class="year-heading">
+                <span>${title}</span>
+                ${username ? `<small>${escapeHtml(username)}</small>` : ''}
             </span>
         </h3>`;
     }
