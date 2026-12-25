@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: English Edition
 // @namespace    http://tampermonkey.net/
-// @version      1.0.4
+// @version      1.0.5
 // @author       No21-lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -30,6 +30,7 @@
         line: '#ebd6a1'
     };
 
+    const SCAN_FORMAT = 2; // Work-linked comments and strict AO3 rating data.
     const CONFIG = {
         REPORT_YEAR: 2026,
         REQUEST_DELAY: 1300, // Delay between requests (ms) to respect AO3's servers
@@ -1491,75 +1492,6 @@
     }
 
     /**
-     * Convert relative time string to year
-     * Handles "5 days ago", "2 months ago", "1 year ago", etc.
-     */
-    function parseRelativeTime(relativeStr) {
-        if (!relativeStr) return null;
-        
-        const now = new Date();
-        const str = relativeStr.toLowerCase().trim();
-        
-        // Check for "X days ago"
-        let match = str.match(/(\d+)\s*days?\s*ago/);
-        if (match) {
-            const days = parseInt(match[1], 10);
-            const date = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
-            return date.getFullYear();
-        }
-        
-        // Check for "X weeks ago"
-        match = str.match(/(\d+)\s*weeks?\s*ago/);
-        if (match) {
-            const weeks = parseInt(match[1], 10);
-            const date = new Date(now.getTime() - weeks * 7 * 24 * 60 * 60 * 1000);
-            return date.getFullYear();
-        }
-        
-        // Check for "X months ago"
-        match = str.match(/(\d+)\s*months?\s*ago/);
-        if (match) {
-            const months = parseInt(match[1], 10);
-            const date = new Date(now);
-            date.setMonth(date.getMonth() - months);
-            return date.getFullYear();
-        }
-        
-        // Check for "X years ago"
-        match = str.match(/(\d+)\s*years?\s*ago/);
-        if (match) {
-            const years = parseInt(match[1], 10);
-            return now.getFullYear() - years;
-        }
-        
-        // Check for "a day ago", "a week ago", "a month ago", "a year ago"
-        if (str.includes('a day ago') || str.includes('1 day ago') || str.includes('yesterday')) {
-            const date = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-            return date.getFullYear();
-        }
-        if (str.includes('a week ago')) {
-            const date = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-            return date.getFullYear();
-        }
-        if (str.includes('a month ago')) {
-            const date = new Date(now);
-            date.setMonth(date.getMonth() - 1);
-            return date.getFullYear();
-        }
-        if (str.includes('a year ago')) {
-            return now.getFullYear() - 1;
-        }
-        
-        // Check for "today" or "less than"
-        if (str.includes('today') || str.includes('less than') || str.includes('hour') || str.includes('minute') || str.includes('second')) {
-            return now.getFullYear();
-        }
-        
-        // Try to find a year directly in the string as fallback
-        return extractYear(relativeStr);
-    }
-
-    /**
      * Initialize yearly stats structure for a year
      */
     function initYear(year) {
@@ -1567,6 +1499,8 @@
             yearlyStats[year] = {
                 creator: {
                     works: 0,
+                    published: 0,
+                    relationshipWorks: Object.create(null),
                     words: 0,
                     kudos: 0,
                     comments: 0,
@@ -1657,6 +1591,7 @@
             return result;
         }
         
+        const midnight = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
         const startYear = startDate.getFullYear();
         const endYear = endDate.getFullYear();
         
@@ -1667,7 +1602,7 @@
             const rangeStart = year === startYear ? startDate : yearStart;
             const rangeEnd = year === endYear ? endDate : yearEnd;
             
-            const days = Math.floor((rangeEnd - rangeStart) / (1000 * 60 * 60 * 24)) + 1;
+            const days = (midnight(rangeEnd) - midnight(rangeStart)) / 86400000 + 1;
             if (days > 0) {
                 result[year] = days;
             }
@@ -1811,7 +1746,7 @@
             items.set(item.id, item);
             if (!next) return;
             if (String(item.id).startsWith('missing-')) reliable = false;
-            const same = item.id === next.id && item.year === next.year &&
+            const same = item.id === next.id && item.year === next.year && item.workId === next.workId &&
                 item.visits === next.visits && item.commenterName === next.commenterName;
             matches = same ? matches + 1 : 0;
 
@@ -1852,6 +1787,15 @@
         const refresh = forceFullScan || progress?.fromYear === null;
         const cache = refresh ? null : savedCache;
         const savedPages = progress ? await loadCheckpoints(db) : new Map();
+        // Old checkpoints stored work signatures on listing rows only. Recover
+        // them so an upgrade can reuse verified detail pages during a long scan.
+        for (const [token, page] of savedPages) {
+            if (page.format || JSON.parse(token)[0] !== 'works') continue;
+            for (const { id, signature } of page.items) {
+                const detail = savedPages.get(JSON.stringify(['work', id]));
+                if (detail && signature && !detail.signature) detail.signature = signature;
+            }
+        }
         if (!progress) {
             progress = {
                 year: new Date().getFullYear(),
@@ -1872,14 +1816,7 @@
             throw new Error('Missing base cache. Choose a new scan when reopening Journey.');
         }
 
-        async function checkpoint(key, label, percent, url, parse) {
-            const token = JSON.stringify(key);
-            if (savedPages.has(token)) {
-                const saved = savedPages.get(token);
-                savedPages.delete(token);
-                return saved;
-            }
-
+        async function request(label, percent, url, parse) {
             if (completedUser) {
                 document.getElementById('journey-sync-step').textContent = label;
             }
@@ -1894,32 +1831,86 @@
                 throw new Error('Check your AO3 login and try again.');
             }
 
-            const result = parse(doc);
+            return parse(doc);
+        }
+
+        async function save(key, label, result, resetSection = false) {
             progress.label = label;
             progress.savedAt = Date.now();
             revision = await commitScan(db, revision, (state, pages) => {
+                if (resetSection) {
+                    pages.delete(IDBKeyRange.bound([key[0], 1], [key[0], Number.MAX_SAFE_INTEGER]));
+                }
                 pages.put(result, key);
                 state.put(progress, 'progress');
             });
-            return result;
         }
 
         const profile = location.origin + '/users/' + encodeURIComponent(username);
         const pageCounts = {};
         async function scanPages(section, start, end, parse, consume, reuseTail) {
             let total = 1;
+            const label = page => 'Scanning ' + section + ' · page ' + page;
+            const read = page => request(label(page), start + (end - start) * (page - 1) / total,
+                profile + '/' + section + '?page=' + page,
+                doc => parseListPage(doc, section, page, parse));
+
+            // Probe both ends of a saved run. A new prefix shifts every page boundary.
+            // Reuse the interior only when the shifted rows still match at the far end.
+            const saved = [];
+            for (let page = 1; ; page++) {
+                const result = savedPages.get(JSON.stringify([section, page]));
+                if (result?.format !== SCAN_FORMAT) break;
+                saved.push(result);
+            }
+            const first = await read(1);
+            total = first.total;
+            let resume = false;
+            let last;
+            let additions = 0;
+            if (saved.length >= 3 && total >= saved.length && total >= saved[0].total) {
+                const oldHead = saved[0].items;
+                const fresh = first.items;
+                const same = (a, b) => a && b && a.id === b.id &&
+                    !String(a.id).startsWith('missing-') && JSON.stringify(a) === JSON.stringify(b);
+                additions = fresh.findIndex(item => same(item, oldHead[0]));
+                if (additions >= 0 && fresh.length === oldHead.length &&
+                    fresh.slice(additions).every((item, i) => same(item, oldHead[i]))) {
+                    last = await read(saved.length);
+                    const previous = saved[saved.length - 2].items;
+                    const expected = previous.slice(previous.length - additions).concat(saved[saved.length - 1].items);
+                    resume = previous.length >= additions && last.items.length > additions &&
+                        last.items.every((item, i) => same(item, expected[i]));
+                }
+            }
+
+            // On mismatch discard only this section's stale pages. The previous
+            // complete report and individually saved work details remain intact.
+            if (!resume) {
+                const key = [section, 1];
+                await save(key, label(1), first, savedPages.has(JSON.stringify(key)));
+            }
             for (let page = 1; page <= total; page++) {
-                const result = await checkpoint(
-                    [section, page], 'Scanning ' + section + ' · page ' + page,
-                    start + (end - start) * (page - 1) / total,
-                    profile + '/' + section + '?page=' + page,
-                    doc => ({ total: getTotalPages(doc), items: parse(doc, page) })
-                );
-                total = Math.max(total, result.total, pageCounts[section] || 0);
+                let result;
+                if (page === 1) {
+                    result = first;
+                } else if (resume && page < saved.length) {
+                    result = saved[page - 1];
+                } else if (resume && page === saved.length) {
+                    result = last;
+                } else {
+                    result = await read(page);
+                    await save([section, page], label(page), result);
+                }
+                if (!resume || page >= saved.length) total = Math.max(total, result.total);
                 pageCounts[section] = total;
                 const capped = section === 'inbox' && total > CONFIG.MAX_INBOX_PAGES;
                 if (capped) total = CONFIG.MAX_INBOX_PAGES;
                 for (const item of result.items) consume(item);
+                if (resume && page === 1 && additions) {
+                    // The newly pushed-off rows precede the saved second page.
+                    for (const item of saved[0].items.slice(-additions)) consume(item);
+                }
 
                 // A smaller list can indicate deletions. Rebuild it instead of
                 // merging stale rows. Also respect the inbox's page limit.
@@ -1938,22 +1929,30 @@
                 continue;
             }
             const url = location.origin + '/works/' + id;
-            const work = await checkpoint(
-                ['work', id], 'Scanning work ' + (works.size + 1) + ' of ' + listings.size,
-                5 + 15 * works.size / listings.size, url, doc => readWork(doc, url)
-            );
-            works.set(id, { ...work, signature });
+            const key = ['work', id];
+            const saved = savedPages.get(JSON.stringify(key));
+            if (signature && saved?.signature === signature) {
+                works.set(id, saved);
+                continue;
+            }
+            const label = 'Scanning work ' + (works.size + 1) + ' of ' + listings.size;
+            const work = await request(label, 5 + 15 * works.size / listings.size, url, doc => readWork(doc, url));
+            work.signature = signature;
+            await save(key, label, work);
+            works.set(id, work);
         }
 
-        const inbox = feedMerger(cache?.comments);
+        const compatible = cache?.format === SCAN_FORMAT;
+        const inbox = feedMerger(compatible ? cache.comments : null);
         if (works.size) {
-            await scanPages('inbox', 20, 45, (doc, page) => readComments(doc, username, page),
+            await scanPages('inbox', 20, 45, doc => readComments(doc, username),
                 inbox.add, inbox.reuseTail);
         }
-        const history = feedMerger(cache?.readings);
+        const history = feedMerger(compatible ? cache.readings : null);
         await scanPages('readings', 45, 98, readHistory, history.add, history.reuseTail);
 
         const snapshot = {
+            format: SCAN_FORMAT,
             year: progress.year,
             savedAt: Date.now(),
             pageCounts,
@@ -1967,6 +1966,34 @@
             pages.clear();
         });
         return snapshot;
+    }
+
+    // A login redirect, error page or unrecognized layout must never become an empty snapshot.
+    function parseListPage(doc, section, page, parse) {
+        const main = doc.querySelector('#main');
+        const current = main.querySelector('ol.pagination .current, ol.pagination [aria-current="page"]');
+        const total = getTotalPages(doc);
+        const rows = main.querySelectorAll({
+            works: 'li.work.blurb',
+            readings: 'li.reading',
+            inbox: 'li.comment, li[id^="feedback_comment_"], #inbox-form li[role="article"]'
+        }[section]);
+        const heading = main.querySelector('h2.heading')?.textContent.trim() || '';
+        const empty = {
+            works: !!main.querySelector('ol.work.index:not(.reading)') && !main.querySelector('ol.work.index li'),
+            readings: /^(?:My )?History$/i.test(heading) &&
+                /List of History Items/i.test(main.querySelector('h3.landmark')?.textContent || '') &&
+                !main.querySelector('ol.reading.index'),
+            inbox: /My Inbox\s*\(0 comments?\b/i.test(heading)
+        }[section];
+        const items = parse(doc, page);
+        if (doc.querySelector('#main .error, .flash.error') ||
+            (current && parseInt(current.textContent, 10) !== page) ||
+            (!rows.length && !(empty && page === 1 && total === 1)) ||
+            (section !== 'inbox' && items.length !== rows.length)) {
+            throw new Error('Unexpected ' + section + ' page ' + page + '. Previous report kept. Reopen to retry.');
+        }
+        return { total, items, format: SCAN_FORMAT };
     }
 
     function readListings(doc) {
@@ -2070,6 +2097,11 @@
         };
     }
 
+    // Rounding cumulative shares keeps the sum exact even for a one-kudos work.
+    function annualShare(total, before, after, duration) {
+        return Math.round(total * after / duration) - Math.round(total * before / duration);
+    }
+
     function addCreatorWork(work) {
         const {
             title, workUrl, pubDateStr, statusDateStr, pubYear, statusYear,
@@ -2104,111 +2136,96 @@
             });
         }
 
-        // Allocate stats proportionally based on days in each year
-        Object.entries(daysPerYear).forEach(([yearStr, days]) => {
-            const year = parseInt(yearStr, 10);
-
-            const proportion = days / totalDays;
-
+        let elapsed = 0;
+        for (const [yearStr, days] of Object.entries(daysPerYear)) {
+            const year = Number(yearStr);
             initYear(year);
             const c = yearlyStats[year].creator;
-
-            // Allocate words proportionally by duration
-            const allocatedWords = Math.round(words * proportion);
-            const allocatedKudos = Math.round(kudos * proportion);
-            const allocatedComments = Math.round(comments * proportion);
-            const allocatedHits = Math.round(hits * proportion);
-
-            debugLog(`   → Year ${year}: ${days} days (${(proportion * 100).toFixed(1)}%) = ${allocatedWords} words`);
-
+            const allocatedWords = annualShare(words, elapsed, elapsed + days, totalDays);
+            const allocatedKudos = annualShare(kudos, elapsed, elapsed + days, totalDays);
+            const allocatedHits = annualShare(hits, elapsed, elapsed + days, totalDays);
+            elapsed += days;
+            if (year === pubYear) c.published++;
             c.works++;
             c.words += allocatedWords;
             c.kudos += allocatedKudos;
-            c.comments += allocatedComments;
             c.hits += allocatedHits;
 
-            c.topWorks.push({
-                title, url: workUrl, kudos, comments, hits,
-                score: kudos + comments * 2
-            });
-
-            // Allocate tag counts proportionally
+            // Work cards show lifetime stats. Annual comments come from the inbox.
+            c.topWorks.push({ title, url: workUrl, kudos, comments, hits });
             fandoms.forEach(f => addToCounter(c.fandoms, f, allocatedWords));
-            relationships.forEach(r => addToCounter(c.relationships, r, allocatedWords));
+            for (const relationship of new Set(relationships)) {
+                addToCounter(c.relationships, relationship, allocatedWords);
+                addToCounter(c.relationshipWorks, relationship);
+            }
             freeformTags.forEach(t => addToCounter(c.tags, t, 1));
 
             // Track kudos givers for this year
             // For simplicity, we add them to all years the work spans
             kudosGivers.forEach(giver => addToCounter(c.kudosGivers, giver, 1));
-        });
+        }
     }
 
+    // Inbox timestamps may be exact, or rounded phrases such as "about a month ago".
+    function commentYear(stamp, now = new Date()) {
+        if (!stamp) return null;
+        const text = stamp.textContent.trim();
+        for (const value of [stamp.getAttribute('datetime'), stamp.querySelector('time')?.dateTime,
+            stamp.title, text]) {
+            if (/\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b/i.test(value || '')) continue;
+            const year = extractYear(value);
+            if (year) return year;
+        }
+        if (/\b(today|just now)\b/i.test(text)) return now.getFullYear();
+        const match = text.toLowerCase().replace(/yesterday/, '1 day ago')
+            .match(/\b(\d+|an?|one)\s+(second|minute|hour|day|week|month|year)s?\b/);
+        if (!match) return null;
+        const n = Number(match[1]) || 1;
+        const unit = match[2];
+        const date = new Date(now);
+        if (unit === 'year' || unit === 'month') {
+            // Avoid rolling Dec 31 forward when subtracting months from a 31st.
+            date.setDate(1);
+            date.setMonth(date.getMonth() - n * (unit === 'year' ? 12 : 1));
+        } else if (unit === 'day' || unit === 'week') {
+            date.setDate(date.getDate() - n * (unit === 'week' ? 7 : 1));
+        } else {
+            date.setTime(date.getTime() - n * { hour: 3600, minute: 60, second: 1 }[unit] * 1000);
+        }
+        return date.getFullYear();
+    }
 
-    function readComments(doc, myUsername, page) {
+    function readComments(doc, myUsername) {
         const comments = [];
-        const commentItems = doc.querySelectorAll('li.comment, li[role="article"], #inbox li, .inbox li');
-
-        // If nothing found, try getting all list items in the main content area
-        const items = commentItems.length > 0 ? commentItems : doc.querySelectorAll('#main li');
-
-        // Words that are definitely NOT usernames (UI elements, navigation, etc.)
-        const BLOCKED_NAMES = [
-            'Reply', 'Delete', 'Edit', 'Spam', 'Select', 'Mark Read', 'Mark Unread',
-            'Delete From Inbox', 'Select All', 'Select None',
-            'Dashboard', 'Profile', 'Preferences', 'Skins', 'Works', 'Drafts',
-            'Series', 'Bookmarks', 'Collections', 'Inbox', 'Statistics',
-            'History', 'Subscriptions', 'Sign-ups', 'Assignments', 'Claims',
-            'Previous', 'Next', 'Log In', 'Log Out', 'Sign Up',
-            'Anonymous', 'Guest', // Also exclude anonymous
-        ];
-
-        items.forEach((item, index) => {
-            // Get commenter name - be more specific: look for the FIRST user link in the heading
-            // The heading format is: "Username on Chapter X of WorkTitle"
-            const headingEl = item.querySelector('h4.heading');
-            if (!headingEl) return;
-
-            // Get the first link that goes to /users/ in the heading (this should be the commenter)
-            const authorLink = headingEl.querySelector('a[href*="/users/"]');
-            if (!authorLink) return;
-
-            const commenterName = authorLink.textContent?.trim();
-
-            // Skip if no name or it's yourself
-            if (!commenterName || commenterName === myUsername) return;
-
-            // Skip blocked names (UI elements, navigation, etc.)
-            if (BLOCKED_NAMES.some(blocked =>
-                commenterName.toLowerCase() === blocked.toLowerCase())) {
-                return;
+        for (const item of doc.querySelectorAll('#main li.comment, #main #inbox-form li[role="article"], #main li[id^="feedback_comment_"]')) {
+            const heading = item.querySelector('h4.heading');
+            if (!heading) {
+                if (item.querySelector('.message')) continue; // hidden for review
+                throw new Error('Unrecognized inbox entry. Check the inbox and retry.');
             }
-
-            // Extra validation: real usernames shouldn't be very short common words
-            if (commenterName.length < 2) return;
-
-            // Get date - AO3 inbox shows relative times like "5 days ago"
-            const timeText = item.querySelector('.datetime')?.textContent || item.textContent || '';
-
-            // Try to find relative time patterns anywhere in the item
-            const relativeTimeMatch = timeText.match(/(\d+\s*(?:second|minute|hour|day|week|month|year)s?\s*ago|yesterday|today|a\s+(?:day|week|month|year)\s*ago|less than)/i);
-
-            let year = null;
-
-            if (relativeTimeMatch) {
-                year = parseRelativeTime(relativeTimeMatch[0]);
-            } else {
-                year = extractYear(timeText);
-            }
-
-            if (!year) {
-                year = new Date().getFullYear();
-            }
-
-            const href = item.querySelector('a[href*="/comments/"]')?.getAttribute('href');
-            const id = item.id || href?.match(/\/comments\/(\d+)/)?.[1] || 'missing-' + year + '-' + page + '-' + index;
-            comments.push({ id, year, commenterName });
-        });
+            const workLink = heading.querySelector('a[href*="/works/"]');
+            const workId = workLink?.getAttribute('href').match(/\/works\/(\d+)/)?.[1];
+            if (!workId) continue; // Admin posts, tags and deleted works.
+            const author = heading.querySelector('a[href*="/users/"]');
+            const login = author?.getAttribute('href').match(/\/users\/([^/?#]+)/)?.[1];
+            if (login?.toLowerCase() === myUsername.toLowerCase()) continue;
+            const year = commentYear(item.querySelector('.posted.datetime, .datetime, time[datetime]'));
+            const id = item.id.match(/^(?:feedback_)?comment_(\d+)$/)?.[1]
+                || item.querySelector('a[href*="/comments/"]')?.getAttribute('href').match(/\/comments\/(\d+)/)?.[1];
+            if (!year || !id) throw new Error('Unrecognized inbox comment. Check the inbox and retry.');
+            // Count guests in the total without conflating anonymous identities in rankings.
+            comments.push({ id, workId, year, commenterName: author?.textContent.trim() || null });
+        }
         return comments;
+    }
+
+    function isMatureReading(item) {
+        const symbols = item.querySelector('.required-tags');
+        const rating = (symbols || item).querySelector('span.rating');
+        if (!rating) return false;
+        if (rating.classList.contains('rating-explicit') || rating.classList.contains('rating-mature')) return true;
+        if (Array.from(rating.classList).some(name => name.startsWith('rating-'))) return false;
+        return /^(mature|explicit)$/i.test((rating.title || rating.textContent).trim());
     }
 
     function readHistory(doc, page) {
@@ -2224,7 +2241,6 @@
             const readingId = item.querySelector('a[href*="/readings/"]')
                 ?.getAttribute('href').match(/\/readings\/(\d+)/)?.[1];
             const visits = viewed.match(/Visited\s+([\d,]+)\s+time/i);
-            const rating = item.querySelector('span.rating')?.textContent || '';
             const tags = selector => Array.from(item.querySelectorAll(selector), a => a.textContent.trim());
             readings.push({
                 id: workId || (readingId ? 'reading-' + readingId : 'missing-' + year + '-' + page + '-' + index),
@@ -2233,7 +2249,7 @@
                 url: workId ? location.origin + '/works/' + workId : '#',
                 visits: visits ? Number(visits[1].replace(/,/g, '')) : 1,
                 words: Number(item.querySelector('dd.words')?.textContent.replace(/,/g, '')) || 0,
-                mature: /mature|explicit/i.test(rating) || /Mature|Explicit/.test(item.textContent),
+                mature: isMatureReading(item),
                 author: item.querySelector('h4.heading a[rel="author"]')?.textContent.trim(),
                 fandoms: tags('h5.fandoms a.tag'),
                 relationships: tags('li.relationships a.tag'),
@@ -2280,9 +2296,12 @@
         allWorksDebug = [];
         for (const work of snapshot.works.values()) addCreatorWork(work);
         if (snapshot.works.size) {
-            for (const { year, commenterName } of snapshot.comments.values()) {
+            for (const { workId, year, commenterName } of snapshot.comments.values()) {
+                if (!snapshot.works.has(workId)) continue;
                 initYear(year);
-                addToCounter(yearlyStats[year].creator.commenters, commenterName);
+                const creator = yearlyStats[year].creator;
+                creator.comments++;
+                if (commenterName) addToCounter(creator.commenters, commenterName);
             }
         }
         for (const reading of snapshot.readings.values()) addReading(reading);
@@ -2349,7 +2368,7 @@
             db = await openScanDatabase(username);
             const revision = (await readState(db, 'revision')) || 0;
             const cache = await readState(db, 'cache');
-            if (cache && (!completedUser || cache.savedAt !== displayedAt)) {
+            if (cache?.format === SCAN_FORMAT && (!completedUser || cache.savedAt !== displayedAt)) {
                 while (exportBtn.disabled) await sleep(100);
                 displaySnapshot(cache, username);
             }
@@ -2496,7 +2515,7 @@
         const yearsOnAO3 = year - firstYear + 1; // Q
         
         // Creator stats
-        const hasCreatorData = c && c.works > 0;
+        const hasCreatorData = c && (c.works > 0 || c.comments > 0);
         let A = '—', B = 0, C = 0, D = '0.0', E = 0, F = 0, G = '—', I = 0;
         let R = 0, S = 0, T = '0.0'; // R = works for top relationship, S = words for it, T = books equivalent
         
@@ -2507,13 +2526,9 @@
             S = topRelationship ? topRelationship[1] : 0; // Words for this relationship
             T = (S / 27000).toFixed(1); // Books equivalent (The Old Man and the Sea)
             
-            // R - Count works with this relationship (estimate from ratio)
-            // Since we track words per relationship, estimate works count
-            if (topRelationship && c.words > 0) {
-                R = Math.max(1, Math.round(c.works * (S / c.words)));
-            }
-            
-            B = c.works; // # works
+            R = topRelationship ? c.relationshipWorks[topRelationship[0]] : 0;
+
+            B = c.published; // # works
             C = c.words; // # words
             D = (C / 60000).toFixed(1); // Books equivalent (novels)
             E = c.kudos; // # kudos received
@@ -2542,7 +2557,7 @@
         const J = r.fics; // # works read
         const K = r.words; // # words read
         const L = (K / 1000000).toFixed(1); // Books equivalent
-        const M = r.matureClicks; // Yes, continue clicks
+        const M = r.matureClicks; // Proxy: visits to works rated Mature or Explicit.
         const N = (M / 5354).toFixed(1); // Parking lots
         
         // O - Top relationship (reader), cleaned
@@ -2564,32 +2579,37 @@
         const creatorContent = hasCreatorData ? `
             <div class="page-label">✍️ Creator Report</div>
             <div class="report-section creator" style="flex: 1;">
+                ${B > 0 ? `
                 <div class="report-text">
-                    <span class="report-emoji">✍️</span> In ${year}, you created <span class="nowrap"><span class="report-highlight coral">${B}</span> works</span> and wrote <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> words</span>!
+                    <span class="report-emoji">✍️</span> In ${year}, you created <span class="nowrap"><span class="report-highlight coral">${B}</span> ${B === 1 ? 'work' : 'works'}</span> and wrote <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> words</span>!
                 </div>
-                
+                ` : c.works ? `
+                <div class="report-text">
+                    <span class="report-emoji">✍️</span> In ${year}, you continued writing and added <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> words</span>!
+                </div>
+                ` : ''}
+
                 ${A !== '—' ? `
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
-                    <span class="report-emoji">💕</span> Your most beloved ship is <span class="report-highlight coral">${escapeHtml(A)}</span>. You wrote <span class="nowrap"><span class="report-highlight">${R}</span> stories</span> for them, totaling <span class="nowrap"><span class="report-number">${S.toLocaleString()}</span> words</span>!
+                    <span class="report-emoji">💕</span> Your most beloved ship is <span class="report-highlight coral">${escapeHtml(A)}</span>. You wrote <span class="nowrap"><span class="report-highlight">${R}</span> ${R === 1 ? 'story' : 'stories'}</span> for them, totaling <span class="nowrap"><span class="report-number">${S.toLocaleString()}</span> words</span>!
                 </div>
                 ` : ''}
-                
+
                 ${(E > 0 || F > 0) ? `
-                <div class="report-divider"></div>
-                
+                ${c.works ? '<div class="report-divider"></div>' : ''}
                 <div class="report-text">
-                    <span class="report-emoji">❤️</span> ${F > 0
-                        ? `You received <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> kudos</span> and <span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> comments</span>!`
-                        : `You received <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> kudos</span>!`}
+                    <span class="report-emoji">❤️</span>
+                    ${E ? `You received <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> kudos</span>.` : ''}
+                    ${F ? `Your inbox recorded <span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> ${F === 1 ? 'comment' : 'comments'}</span> on your works.` : ''}
                 </div>
                 ` : ''}
-                
+
                 ${U !== '—' ? `
                 <div class="report-text">
-                    <span class="report-emoji">🏆</span> Your most popular work is "<span class="report-highlight coral">${escapeHtml(U)}</span>" — it was read <span class="nowrap"><span class="report-number">${V.toLocaleString()}</span> times</span>, ${X > 0
-                        ? `<span class="nowrap">with <span class="report-highlight">${W}</span> kudos</span> and <span class="nowrap"><span class="report-highlight">${X}</span> comments</span>!`
+                    <span class="report-emoji">🏆</span> Your most popular work, "<span class="report-highlight coral">${escapeHtml(U)}</span>", has accumulated <span class="nowrap"><span class="report-number">${V.toLocaleString()}</span> hits</span>, ${X > 0
+                        ? `<span class="nowrap">with <span class="report-highlight">${W}</span> kudos</span> and <span class="nowrap"><span class="report-highlight">${X}</span> ${X === 1 ? 'comment' : 'comments'}</span>!`
                         : `<span class="nowrap">and <span class="report-highlight">${W}</span> readers left kudos</span>!`}
                 </div>
                 ` : ''}
@@ -2919,7 +2939,7 @@
             
             // Get top works
             const topWorks = [...c.topWorks]
-                .sort((a, b) => b.score - a.score)
+                .sort((a, b) => b.kudos - a.kudos)
                 .slice(0, 3);
             
             // Get top commenters
@@ -2937,7 +2957,7 @@
                 .sort((a, b) => b.visits - a.visits)
                 .slice(0, 5);
             
-            const hasCreatorData = c.works > 0;
+            const hasCreatorData = c.works > 0 || c.comments > 0;
             const hasReaderData = r.fics > 0;
             
             return `
@@ -2960,12 +2980,12 @@
                                 ${yearNumber(c.kudos)}
                     </div>
                             <div class="stat-box">
-                                <div class="stat-label">Comments</div>
+                                <div class="stat-label">Inbox Comments</div>
                                 ${yearNumber(c.comments)}
                             </div>
                         </div>
                         
-                        <div class="subsection-label">${yearIcon('trophy', '#990000')}Popular Works</div>
+                        <div class="subsection-label">${yearIcon('trophy', '#990000')}Popular Works (Lifetime)</div>
                         ${topWorks.length > 0 ? topWorks.map(w => `
                             <div class="list-item">
                                 <a href="${w.url}" class="work-link list-item-title" target="_blank">${escapeHtml(w.title)}</a>

@@ -74,7 +74,19 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
 - Journey saves each completed page and creator work automatically. After an interruption, open Journey in the same browser and AO3 account and choose **OK** to resume. **Cancel** starts a new scan.
 - Use **Refresh** to rescan all years, including older entries you edited or deleted. The new results replace the previous cache after the scan finishes.
 
-**Upgrading from 1.0.0** — Finish any scan in progress before upgrading. The first scan in 1.0.1 rebuilds the cache using AO3 work IDs so different stories with the same title count separately. This scan can also be resumed.
+**Upgrading to 1.0.5** — The first scan re-reads history and inbox pages because older records lack reliable ratings and work links. It can reuse unchanged work details. The previous cache remains stored until the new scan succeeds. On resume, Journey checks the first and last saved pages. If the page boundaries no longer match, it rechecks the affected list. Unrecognized pages pause the scan.
+
+**升级到 1.0.5** 后，首次扫描会重新读取阅读历史和收件箱，未变动的作品详情可以复用。新扫描成功前会保留原缓存。续扫时会核对首页和中断处的分页，无法确认衔接时会重读对应列表。遇到无法识别的页面会暂停并保留进度。
+
+### How counts work | 统计口径
+
+- **Works and ships** — The annual card counts new works by first publication. The numbered year tabs count works active in that year. Words and Kudos are estimated by days from first publication through last update. Rounding preserves each work’s totals. Each distinct relationship gets one work and its full word allocation for the year. Both popularity lists rank by lifetime Kudos.
+- **Comments** — Annual totals count distinct comments in the scanned inbox on works in My Works, including guests and excluding your own replies. Absolute dates take precedence. Relative dates are estimates near year boundaries. Removed messages and comments beyond the first 100 inbox pages are missing. Popular work cards show lifetime totals.
+- **Yes, Continue** — This is a proxy using visits to Mature and Explicit works. AO3 history supplies cumulative visits and a last-visited date, so revisits across years cannot be separated reliably.
+
+- **创作与 CP**　“开坑”按首次发表年份计数，年份详情的“创作或更新”包含连载年份。字数和 Kudos 按首发至最后更新的天数估算，分年合计与总数一致。一篇 98,000 字的作品同时包含两个 CP 时，两个 CP 各记一篇、各得 98,000 字，作品总字数只记一次。跨年时每个 CP 都获得当年分到的全部字数。两处人气作品都按累计 Kudos 排名。
+- **评论**　按收件箱中自己作品收到的评论逐条去重，计入访客留言，排除本人回复。优先采用明确日期，只有相对时间时推算年份，跨年附近可能有误差。已从收件箱移除或超出前 100 页的评论不计入。热门作品卡片展示累计数据。
+- **Yes, Continue**　按 Mature 和 Explicit 分级作品的访问次数估算。历史记录中的累计访问次数归入最后访问年，无法区分跨年重读或还原实际点击次数。
 
 ### 📸 Export Feature
 
@@ -155,7 +167,7 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
 This script:
 - ✅ Reads your public profile and works
 - ✅ Reads your reading history
-- ✅ Reads your inbox for comment/kudos data
+- ✅ Reads your inbox for dated comments and your work pages for Kudos totals
 - ✅ Stores scan results and progress locally in your browser’s IndexedDB
 - ❌ Does **NOT** send any data to external servers
 - ❌ Does **NOT** modify any AO3 content
@@ -188,6 +200,8 @@ This script:
 ---
 
 ## 🤝 Contributing | 合作
+
+To run the simulated scan tests, start `python3 -m http.server 8000 --bind 127.0.0.1` from the repository root and open [the test page](http://127.0.0.1:8000/tests/scan.html). It checks all three scripts without an AO3 account.
 
 Contributions are welcome! Feel free to:
 - Report bugs

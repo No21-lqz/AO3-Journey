@@ -1,0 +1,135 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AO3 Journey scan regression tests</title>
+<pre id="result">Running…</pre>
+<div id="greeting"></div>
+<script>
+'use strict';
+// Serve the repo on localhost and open /tests/scan.html. All AO3 requests are simulated.
+const variants = ['AO3Journey.user.js', 'AO3Journey-Safari.user.js', 'AO3Journey-EN.user.js'];
+const result = document.querySelector('#result');
+const which = new URLSearchParams(location.search).get('variant');
+if (which === null) {
+    result.textContent = 'Results by script';
+    variants.forEach((_, i) => {
+        const frame = document.createElement('iframe');
+        frame.src = '?variant=' + i;
+        frame.style.cssText = 'display:block;width:98%;height:100px';
+        document.body.appendChild(frame);
+    });
+} else {
+    const script = variants[Number(which)];
+    run(script).then(() => {
+        result.textContent = 'PASS ' + script;
+        console.warn(result.textContent);
+    }).catch(error => {
+        result.textContent = 'FAIL ' + script + ' ' + error.message;
+        console.error(result.textContent, error.stack);
+    });
+}
+
+async function run(script) {
+    function check(condition, label) {
+        if (!condition) throw new Error(label);
+    }
+    const user = 'JourneyFixture' + Date.now() + which;
+    const greeting = document.querySelector('#greeting');
+    greeting.textContent = 'Hi, ' + user + '!';
+    const source = await (await fetch('../' + script)).text();
+    const pages = {};
+    let calls = [];
+    window.confirm = () => true;
+    window.fetch = async url => {
+        const key = url.replace(location.origin + '/users/' + user + '/', '').replace(location.origin, '');
+        calls.push(key);
+        if (!(key in pages)) throw new Error('Simulated interruption at ' + key);
+        return new Response(greeting.outerHTML + '<div id="main">' + pages[key] + '</div>');
+    };
+    // Run the same IIFE, replacing only network delay and external assets, and exposing test hooks.
+    const loader = document.createElement('script');
+    loader.textContent = source.replace('REQUEST_DELAY: 1300', 'REQUEST_DELAY: 0')
+        .replace(/@import url.*fonts.googleapis.*;/g, '')
+        .split('https://archiveofourown.org/images/ao3_logos/logo_42.png').join('data:,')
+        .split('/images/ao3_logos/logo_42.png').join('data:,')
+        .replace(/    \/\/ =+ INITIALIZATION =+/,
+            'window.fixture = { startScan, openScanDatabase, readState, commentYear, stats: () => yearlyStats };');
+    document.body.appendChild(loader);
+    const api = window.fixture;
+    const scan = async (force = false) => {
+        calls = [];
+        await api.startScan(force);
+        return api.stats();
+    };
+    const state = async key => {
+        const db = await api.openScanDatabase(user);
+        try { return await api.readState(db, key); } finally { db.close(); }
+    };
+    const reading = (id, rating = 'general-audience', visits = 1) =>
+        `<li class="reading"><h4 class="heading"><a href="/works/${id}">Explicitly Yours</a></h4>
+        <span class="rating rating-${rating}"></span><dd class="words">100</dd>
+        <h4 class="viewed heading">Last visited: 1 Jan 2026 Visited ${visits} times</h4></li>`;
+    const history = ids => '<ol class="pagination"><li><a>4</a></li></ol>' + ids.map(id => reading(id)).join('');
+    const work = (id, words, kudos, comments, tags, start = '2026-01-01') => {
+        pages['/works/' + id] = `<h2 class="title">Book${id}</h2>
+            <dd class="published">${start}</dd><dd class="status">2026-01-01</dd>
+            <dd class="words">${words}</dd><dd class="kudos">${kudos}</dd><dd class="comments">${comments}</dd>
+            <dd class="relationship">${tags.map(tag => '<a class="tag">' + tag + '</a>').join('')}</dd>`;
+        return `<li class="work blurb"><h4 class="heading"><a href="/works/${id}">Book${id}</a></h4>
+            <p class="datetime">2026-01-01</p><dl class="stats">${words}</dl></li>`;
+    };
+    const comment = (id, workId, author, date) =>
+        `<li id="feedback_comment_${id}" class="comment" role="article"><h4 class="heading byline">
+        ${author ? '<a href="/users/' + author + '/pseuds/alias">Alias</a>' : 'Guest'}
+        <a href="/works/${workId}/comments/${id}">Book</a><span class="posted datetime">${date}</span></h4></li>`;
+    try {
+        pages['works?page=1'] = work(1, 98000, 30, 1, ['A', 'B', 'B']) +
+            work(2, 1000, 15, 60, ['C']) + work(3, 101, 1, 3, ['D'], '2025-12-31');
+        pages['inbox?page=1'] = comment(1, 1, 'Reader', '1 Jan 2026').repeat(2) +
+            comment(2, 1, '', '3 Jan 2026') + comment(3, 1, user, '2 Jan 2026') +
+            comment(4, 999, 'Other', '4 Jan 2026') + comment(5, 3, 'Reader', '31 Dec 2025');
+        pages['readings?page=1'] = history([1, 2, 3]);
+        pages['readings?page=2'] = history([4, 5, 6]);
+        pages['readings?page=3'] = history([7, 8, 9]);
+        await scan();
+        check((await state('progress')) && !(await state('cache')), 'interruption checkpoint');
+        pages['readings?page=1'] = history([10, 1, 2]);
+        pages['readings?page=2'] = history([3, 4, 5]);
+        pages['readings?page=3'] = history([6, 7, 8]);
+        pages['readings?page=4'] = history([9]);
+        const stats = await scan();
+        const { creator, reader } = stats[2026];
+        check(reader.fics === 10 && reader.workVisits[10] && reader.workVisits[3], 'shifted pages');
+        check(!calls.includes('readings?page=2') && !calls.includes('/works/1'), 'saved pages and details');
+        check(creator.relationships.A === 98000 && creator.relationships.B === 98000 &&
+            creator.relationshipWorks.A === 1 && creator.relationshipWorks.B === 1, 'CP credit');
+        check(creator.published === 2 && creator.works === 3 && stats[2025].creator.published === 1, 'first publication');
+        check(creator.words + stats[2025].creator.words === 99101 &&
+            creator.kudos + stats[2025].creator.kudos === 46, 'annual allocation');
+        check(creator.comments === 2 && creator.commenters.Alias === 1 &&
+            stats[2025].creator.comments === 1, 'inbox filtering');
+        const jan = new Date(2026, 0, 2);
+        const stamp = document.createElement('span');
+        stamp.textContent = '3 days ago';
+        check(api.commentYear(stamp, jan) === 2025, 'relative time');
+        stamp.textContent = '2025 days ago';
+        check(api.commentYear(stamp, jan) === 2020, 'day count is not a year');
+        stamp.title = '2026-01-01';
+        check(api.commentYear(stamp, jan) === 2026, 'absolute time takes precedence');
+        check(document.querySelector('.year-view .list-item-title').textContent === 'Book1' &&
+            document.querySelector('.report-section.creator').textContent.includes('Book1'), 'Kudos ranking');
+        check(reader.matureClicks === 0, 'rating ignores title');
+        pages['readings?page=1'] = '<p>Service unavailable</p>';
+        await scan();
+        check((await state('cache')).readings.size === 10 && await state('progress'), 'cache protection');
+        pages['readings?page=1'] = reading(11, 'mature', 3) + reading(12, 'explicit', 4) + reading(13, 'notrated', 12);
+        check((await scan())[2026].reader.matureClicks === 7, 'strict ratings');
+        pages['inbox?page=1'] = '<h2 class="heading">My Inbox (0 comments, 0 unread)</h2>';
+        check((await scan(true))[2026].creator.comments === 0, 'empty inbox ignores lifetime totals');
+        pages['works?page=1'] = '<ol class="work index group"></ol>';
+        pages['readings?page=1'] = '<h2 class="heading">History</h2><h3 class="landmark">List of History Items</h3>';
+        check(!Object.keys(await scan(true)).length && !(await state('progress')), 'genuine empty account');
+    } finally {
+        indexedDB.deleteDatabase('ao3-journey-v1-' + user);
+    }
+}
+</script>

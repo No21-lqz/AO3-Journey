@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.4
+// @version      1.0.5
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -32,6 +32,7 @@
         line: '#ebd6a1'
     };
 
+    const SCAN_FORMAT = 2; // Work-linked comments and strict AO3 rating data.
     const CONFIG = {
         REPORT_YEAR: 2026,
         REQUEST_DELAY: 1300, // Delay between requests (ms) to respect AO3's servers
@@ -2062,67 +2063,6 @@
     }
 
     /**
-     * Convert relative time string to year
-     */
-    function parseRelativeTime(relativeStr) {
-        if (!relativeStr) return null;
-        
-        const now = new Date();
-        const str = relativeStr.toLowerCase().trim();
-        
-        let match = str.match(/(\d+)\s*days?\s*ago/);
-        if (match) {
-            const days = parseInt(match[1], 10);
-            const date = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
-            return date.getFullYear();
-        }
-        
-        match = str.match(/(\d+)\s*weeks?\s*ago/);
-        if (match) {
-            const weeks = parseInt(match[1], 10);
-            const date = new Date(now.getTime() - weeks * 7 * 24 * 60 * 60 * 1000);
-            return date.getFullYear();
-        }
-        
-        match = str.match(/(\d+)\s*months?\s*ago/);
-        if (match) {
-            const months = parseInt(match[1], 10);
-            const date = new Date(now);
-            date.setMonth(date.getMonth() - months);
-            return date.getFullYear();
-        }
-        
-        match = str.match(/(\d+)\s*years?\s*ago/);
-        if (match) {
-            const years = parseInt(match[1], 10);
-            return now.getFullYear() - years;
-        }
-        
-        if (str.includes('a day ago') || str.includes('1 day ago') || str.includes('yesterday')) {
-            const date = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-            return date.getFullYear();
-        }
-        if (str.includes('a week ago')) {
-            const date = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-            return date.getFullYear();
-        }
-        if (str.includes('a month ago')) {
-            const date = new Date(now);
-            date.setMonth(date.getMonth() - 1);
-            return date.getFullYear();
-        }
-        if (str.includes('a year ago')) {
-            return now.getFullYear() - 1;
-        }
-        
-        if (str.includes('today') || str.includes('less than') || str.includes('hour') || str.includes('minute') || str.includes('second')) {
-            return now.getFullYear();
-        }
-        
-        return extractYear(relativeStr);
-    }
-
-    /**
      * Initialize yearly stats structure for a year
      */
     function initYear(year) {
@@ -2130,6 +2070,8 @@
             yearlyStats[year] = {
                 creator: {
                     works: 0,
+                    published: 0,
+                    relationshipWorks: Object.create(null),
                     words: 0,
                     kudos: 0,
                     comments: 0,
@@ -2213,6 +2155,7 @@
             return result;
         }
         
+        const midnight = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
         const startYear = startDate.getFullYear();
         const endYear = endDate.getFullYear();
         
@@ -2223,7 +2166,7 @@
             const rangeStart = year === startYear ? startDate : yearStart;
             const rangeEnd = year === endYear ? endDate : yearEnd;
             
-            const days = Math.floor((rangeEnd - rangeStart) / (1000 * 60 * 60 * 24)) + 1;
+            const days = (midnight(rangeEnd) - midnight(rangeStart)) / 86400000 + 1;
             if (days > 0) {
                 result[year] = days;
             }
@@ -2367,7 +2310,7 @@
             items.set(item.id, item);
             if (!next) return;
             if (String(item.id).startsWith('missing-')) reliable = false;
-            const same = item.id === next.id && item.year === next.year &&
+            const same = item.id === next.id && item.year === next.year && item.workId === next.workId &&
                 item.visits === next.visits && item.commenterName === next.commenterName;
             matches = same ? matches + 1 : 0;
 
@@ -2408,6 +2351,15 @@
         const refresh = forceFullScan || progress?.fromYear === null;
         const cache = refresh ? null : savedCache;
         const savedPages = progress ? await loadCheckpoints(db) : new Map();
+        // Old checkpoints stored work signatures on listing rows only. Recover
+        // them so an upgrade can reuse verified detail pages during a long scan.
+        for (const [token, page] of savedPages) {
+            if (page.format || JSON.parse(token)[0] !== 'works') continue;
+            for (const { id, signature } of page.items) {
+                const detail = savedPages.get(JSON.stringify(['work', id]));
+                if (detail && signature && !detail.signature) detail.signature = signature;
+            }
+        }
         if (!progress) {
             progress = {
                 year: new Date().getFullYear(),
@@ -2428,14 +2380,7 @@
             throw new Error('Missing base cache. Choose a new scan when reopening Journey.');
         }
 
-        async function checkpoint(key, label, percent, url, parse) {
-            const token = JSON.stringify(key);
-            if (savedPages.has(token)) {
-                const saved = savedPages.get(token);
-                savedPages.delete(token);
-                return saved;
-            }
-
+        async function request(label, percent, url, parse) {
             if (completedUser) {
                 document.getElementById('journey-sync-step').textContent = label;
             }
@@ -2450,14 +2395,19 @@
                 throw new Error('Check your AO3 login and try again.');
             }
 
-            const result = parse(doc);
+            return parse(doc);
+        }
+
+        async function save(key, label, result, resetSection = false) {
             progress.label = label;
             progress.savedAt = Date.now();
             revision = await commitScan(db, revision, (state, pages) => {
+                if (resetSection) {
+                    pages.delete(IDBKeyRange.bound([key[0], 1], [key[0], Number.MAX_SAFE_INTEGER]));
+                }
                 pages.put(result, key);
                 state.put(progress, 'progress');
             });
-            return result;
         }
 
         const profile = location.origin + '/users/' + encodeURIComponent(username);
@@ -2465,18 +2415,67 @@
         const sectionNames = { works: '作品列表', inbox: '收件箱', readings: '阅读历史' };
         async function scanPages(section, start, end, parse, consume, reuseTail) {
             let total = 1;
+            const label = page => '正在扫描' + sectionNames[section] + ' · 第 ' + page + ' 页';
+            const read = page => request(label(page), start + (end - start) * (page - 1) / total,
+                profile + '/' + section + '?page=' + page,
+                doc => parseListPage(doc, section, page, parse));
+
+            // Probe both ends of a saved run. A new prefix shifts every page boundary.
+            // Reuse the interior only when the shifted rows still match at the far end.
+            const saved = [];
+            for (let page = 1; ; page++) {
+                const result = savedPages.get(JSON.stringify([section, page]));
+                if (result?.format !== SCAN_FORMAT) break;
+                saved.push(result);
+            }
+            const first = await read(1);
+            total = first.total;
+            let resume = false;
+            let last;
+            let additions = 0;
+            if (saved.length >= 3 && total >= saved.length && total >= saved[0].total) {
+                const oldHead = saved[0].items;
+                const fresh = first.items;
+                const same = (a, b) => a && b && a.id === b.id &&
+                    !String(a.id).startsWith('missing-') && JSON.stringify(a) === JSON.stringify(b);
+                additions = fresh.findIndex(item => same(item, oldHead[0]));
+                if (additions >= 0 && fresh.length === oldHead.length &&
+                    fresh.slice(additions).every((item, i) => same(item, oldHead[i]))) {
+                    last = await read(saved.length);
+                    const previous = saved[saved.length - 2].items;
+                    const expected = previous.slice(previous.length - additions).concat(saved[saved.length - 1].items);
+                    resume = previous.length >= additions && last.items.length > additions &&
+                        last.items.every((item, i) => same(item, expected[i]));
+                }
+            }
+
+            // On mismatch discard only this section's stale pages. The previous
+            // complete report and individually saved work details remain intact.
+            if (!resume) {
+                const key = [section, 1];
+                await save(key, label(1), first, savedPages.has(JSON.stringify(key)));
+            }
             for (let page = 1; page <= total; page++) {
-                const result = await checkpoint(
-                    [section, page], '正在扫描' + sectionNames[section] + ' · 第 ' + page + ' 页',
-                    start + (end - start) * (page - 1) / total,
-                    profile + '/' + section + '?page=' + page,
-                    doc => ({ total: getTotalPages(doc), items: parse(doc, page) })
-                );
-                total = Math.max(total, result.total, pageCounts[section] || 0);
+                let result;
+                if (page === 1) {
+                    result = first;
+                } else if (resume && page < saved.length) {
+                    result = saved[page - 1];
+                } else if (resume && page === saved.length) {
+                    result = last;
+                } else {
+                    result = await read(page);
+                    await save([section, page], label(page), result);
+                }
+                if (!resume || page >= saved.length) total = Math.max(total, result.total);
                 pageCounts[section] = total;
                 const capped = section === 'inbox' && total > CONFIG.MAX_INBOX_PAGES;
                 if (capped) total = CONFIG.MAX_INBOX_PAGES;
                 for (const item of result.items) consume(item);
+                if (resume && page === 1 && additions) {
+                    // The newly pushed-off rows precede the saved second page.
+                    for (const item of saved[0].items.slice(-additions)) consume(item);
+                }
 
                 // A smaller list can indicate deletions. Rebuild it instead of
                 // merging stale rows. Also respect the inbox's page limit.
@@ -2495,22 +2494,30 @@
                 continue;
             }
             const url = location.origin + '/works/' + id;
-            const work = await checkpoint(
-                ['work', id], '正在扫描作品 · ' + (works.size + 1) + ' / ' + listings.size,
-                5 + 15 * works.size / listings.size, url, doc => readWork(doc, url)
-            );
-            works.set(id, { ...work, signature });
+            const key = ['work', id];
+            const saved = savedPages.get(JSON.stringify(key));
+            if (signature && saved?.signature === signature) {
+                works.set(id, saved);
+                continue;
+            }
+            const label = '正在扫描作品 · ' + (works.size + 1) + ' / ' + listings.size;
+            const work = await request(label, 5 + 15 * works.size / listings.size, url, doc => readWork(doc, url));
+            work.signature = signature;
+            await save(key, label, work);
+            works.set(id, work);
         }
 
-        const inbox = feedMerger(cache?.comments);
+        const compatible = cache?.format === SCAN_FORMAT;
+        const inbox = feedMerger(compatible ? cache.comments : null);
         if (works.size) {
-            await scanPages('inbox', 20, 45, (doc, page) => readComments(doc, username, page),
+            await scanPages('inbox', 20, 45, doc => readComments(doc, username),
                 inbox.add, inbox.reuseTail);
         }
-        const history = feedMerger(cache?.readings);
+        const history = feedMerger(compatible ? cache.readings : null);
         await scanPages('readings', 45, 98, readHistory, history.add, history.reuseTail);
 
         const snapshot = {
+            format: SCAN_FORMAT,
             year: progress.year,
             savedAt: Date.now(),
             pageCounts,
@@ -2524,6 +2531,34 @@
             pages.clear();
         });
         return snapshot;
+    }
+
+    // A login redirect, error page or unrecognized layout must never become an empty snapshot.
+    function parseListPage(doc, section, page, parse) {
+        const main = doc.querySelector('#main');
+        const current = main.querySelector('ol.pagination .current, ol.pagination [aria-current="page"]');
+        const total = getTotalPages(doc);
+        const rows = main.querySelectorAll({
+            works: 'li.work.blurb',
+            readings: 'li.reading',
+            inbox: 'li.comment, li[id^="feedback_comment_"], #inbox-form li[role="article"]'
+        }[section]);
+        const heading = main.querySelector('h2.heading')?.textContent.trim() || '';
+        const empty = {
+            works: !!main.querySelector('ol.work.index:not(.reading)') && !main.querySelector('ol.work.index li'),
+            readings: /^(?:My )?History$/i.test(heading) &&
+                /List of History Items/i.test(main.querySelector('h3.landmark')?.textContent || '') &&
+                !main.querySelector('ol.reading.index'),
+            inbox: /My Inbox\s*\(0 comments?\b/i.test(heading)
+        }[section];
+        const items = parse(doc, page);
+        if (doc.querySelector('#main .error, .flash.error') ||
+            (current && parseInt(current.textContent, 10) !== page) ||
+            (!rows.length && !(empty && page === 1 && total === 1)) ||
+            (section !== 'inbox' && items.length !== rows.length)) {
+            throw new Error('Unexpected ' + section + ' page ' + page + '. Previous report kept. Reopen to retry.');
+        }
+        return { total, items, format: SCAN_FORMAT };
     }
 
     function readListings(doc) {
@@ -2627,6 +2662,11 @@
         };
     }
 
+    // Rounding cumulative shares keeps the sum exact even for a one-kudos work.
+    function annualShare(total, before, after, duration) {
+        return Math.round(total * after / duration) - Math.round(total * before / duration);
+    }
+
     function addCreatorWork(work) {
         const {
             title, workUrl, pubDateStr, statusDateStr, pubYear, statusYear,
@@ -2661,111 +2701,96 @@
             });
         }
 
-        // Allocate stats proportionally based on days in each year
-        Object.entries(daysPerYear).forEach(([yearStr, days]) => {
-            const year = parseInt(yearStr, 10);
-
-            const proportion = days / totalDays;
-
+        let elapsed = 0;
+        for (const [yearStr, days] of Object.entries(daysPerYear)) {
+            const year = Number(yearStr);
             initYear(year);
             const c = yearlyStats[year].creator;
-
-            // Allocate words proportionally by duration
-            const allocatedWords = Math.round(words * proportion);
-            const allocatedKudos = Math.round(kudos * proportion);
-            const allocatedComments = Math.round(comments * proportion);
-            const allocatedHits = Math.round(hits * proportion);
-
-            debugLog(`   → Year ${year}: ${days} days (${(proportion * 100).toFixed(1)}%) = ${allocatedWords} words`);
-
+            const allocatedWords = annualShare(words, elapsed, elapsed + days, totalDays);
+            const allocatedKudos = annualShare(kudos, elapsed, elapsed + days, totalDays);
+            const allocatedHits = annualShare(hits, elapsed, elapsed + days, totalDays);
+            elapsed += days;
+            if (year === pubYear) c.published++;
             c.works++;
             c.words += allocatedWords;
             c.kudos += allocatedKudos;
-            c.comments += allocatedComments;
             c.hits += allocatedHits;
 
-            c.topWorks.push({
-                title, url: workUrl, kudos, comments, hits,
-                score: kudos + comments * 2
-            });
-
-            // Allocate tag counts proportionally
+            // Work cards show lifetime stats. Annual comments come from the inbox.
+            c.topWorks.push({ title, url: workUrl, kudos, comments, hits });
             fandoms.forEach(f => addToCounter(c.fandoms, f, allocatedWords));
-            relationships.forEach(r => addToCounter(c.relationships, r, allocatedWords));
+            for (const relationship of new Set(relationships)) {
+                addToCounter(c.relationships, relationship, allocatedWords);
+                addToCounter(c.relationshipWorks, relationship);
+            }
             freeformTags.forEach(t => addToCounter(c.tags, t, 1));
 
             // Track kudos givers for this year
             // For simplicity, we add them to all years the work spans
             kudosGivers.forEach(giver => addToCounter(c.kudosGivers, giver, 1));
-        });
+        }
     }
 
+    // Inbox timestamps may be exact, or rounded phrases such as "about a month ago".
+    function commentYear(stamp, now = new Date()) {
+        if (!stamp) return null;
+        const text = stamp.textContent.trim();
+        for (const value of [stamp.getAttribute('datetime'), stamp.querySelector('time')?.dateTime,
+            stamp.title, text]) {
+            if (/\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b/i.test(value || '')) continue;
+            const year = extractYear(value);
+            if (year) return year;
+        }
+        if (/\b(today|just now)\b/i.test(text)) return now.getFullYear();
+        const match = text.toLowerCase().replace(/yesterday/, '1 day ago')
+            .match(/\b(\d+|an?|one)\s+(second|minute|hour|day|week|month|year)s?\b/);
+        if (!match) return null;
+        const n = Number(match[1]) || 1;
+        const unit = match[2];
+        const date = new Date(now);
+        if (unit === 'year' || unit === 'month') {
+            // Avoid rolling Dec 31 forward when subtracting months from a 31st.
+            date.setDate(1);
+            date.setMonth(date.getMonth() - n * (unit === 'year' ? 12 : 1));
+        } else if (unit === 'day' || unit === 'week') {
+            date.setDate(date.getDate() - n * (unit === 'week' ? 7 : 1));
+        } else {
+            date.setTime(date.getTime() - n * { hour: 3600, minute: 60, second: 1 }[unit] * 1000);
+        }
+        return date.getFullYear();
+    }
 
-    function readComments(doc, myUsername, page) {
+    function readComments(doc, myUsername) {
         const comments = [];
-        const commentItems = doc.querySelectorAll('li.comment, li[role="article"], #inbox li, .inbox li');
-
-        // If nothing found, try getting all list items in the main content area
-        const items = commentItems.length > 0 ? commentItems : doc.querySelectorAll('#main li');
-
-        // Words that are definitely NOT usernames (UI elements, navigation, etc.)
-        const BLOCKED_NAMES = [
-            'Reply', 'Delete', 'Edit', 'Spam', 'Select', 'Mark Read', 'Mark Unread',
-            'Delete From Inbox', 'Select All', 'Select None',
-            'Dashboard', 'Profile', 'Preferences', 'Skins', 'Works', 'Drafts',
-            'Series', 'Bookmarks', 'Collections', 'Inbox', 'Statistics',
-            'History', 'Subscriptions', 'Sign-ups', 'Assignments', 'Claims',
-            'Previous', 'Next', 'Log In', 'Log Out', 'Sign Up',
-            'Anonymous', 'Guest', // Also exclude anonymous
-        ];
-
-        items.forEach((item, index) => {
-            // Get commenter name - be more specific: look for the FIRST user link in the heading
-            // The heading format is: "Username on Chapter X of WorkTitle"
-            const headingEl = item.querySelector('h4.heading');
-            if (!headingEl) return;
-
-            // Get the first link that goes to /users/ in the heading (this should be the commenter)
-            const authorLink = headingEl.querySelector('a[href*="/users/"]');
-            if (!authorLink) return;
-
-            const commenterName = authorLink.textContent?.trim();
-
-            // Skip if no name or it's yourself
-            if (!commenterName || commenterName === myUsername) return;
-
-            // Skip blocked names (UI elements, navigation, etc.)
-            if (BLOCKED_NAMES.some(blocked =>
-                commenterName.toLowerCase() === blocked.toLowerCase())) {
-                return;
+        for (const item of doc.querySelectorAll('#main li.comment, #main #inbox-form li[role="article"], #main li[id^="feedback_comment_"]')) {
+            const heading = item.querySelector('h4.heading');
+            if (!heading) {
+                if (item.querySelector('.message')) continue; // hidden for review
+                throw new Error('Unrecognized inbox entry. Check the inbox and retry.');
             }
-
-            // Extra validation: real usernames shouldn't be very short common words
-            if (commenterName.length < 2) return;
-
-            // Get date - AO3 inbox shows relative times like "5 days ago"
-            const timeText = item.querySelector('.datetime')?.textContent || item.textContent || '';
-
-            // Try to find relative time patterns anywhere in the item
-            const relativeTimeMatch = timeText.match(/(\d+\s*(?:second|minute|hour|day|week|month|year)s?\s*ago|yesterday|today|a\s+(?:day|week|month|year)\s*ago|less than)/i);
-
-            let year = null;
-
-            if (relativeTimeMatch) {
-                year = parseRelativeTime(relativeTimeMatch[0]);
-            } else {
-                year = extractYear(timeText);
-            }
-
-            if (!year) {
-                year = new Date().getFullYear();
-            }
-
-            const href = item.querySelector('a[href*="/comments/"]')?.getAttribute('href');
-            const id = item.id || href?.match(/\/comments\/(\d+)/)?.[1] || 'missing-' + year + '-' + page + '-' + index;
-            comments.push({ id, year, commenterName });
-        });
+            const workLink = heading.querySelector('a[href*="/works/"]');
+            const workId = workLink?.getAttribute('href').match(/\/works\/(\d+)/)?.[1];
+            if (!workId) continue; // Admin posts, tags and deleted works.
+            const author = heading.querySelector('a[href*="/users/"]');
+            const login = author?.getAttribute('href').match(/\/users\/([^/?#]+)/)?.[1];
+            if (login?.toLowerCase() === myUsername.toLowerCase()) continue;
+            const year = commentYear(item.querySelector('.posted.datetime, .datetime, time[datetime]'));
+            const id = item.id.match(/^(?:feedback_)?comment_(\d+)$/)?.[1]
+                || item.querySelector('a[href*="/comments/"]')?.getAttribute('href').match(/\/comments\/(\d+)/)?.[1];
+            if (!year || !id) throw new Error('Unrecognized inbox comment. Check the inbox and retry.');
+            // Count guests in the total without conflating anonymous identities in rankings.
+            comments.push({ id, workId, year, commenterName: author?.textContent.trim() || null });
+        }
         return comments;
+    }
+
+    function isMatureReading(item) {
+        const symbols = item.querySelector('.required-tags');
+        const rating = (symbols || item).querySelector('span.rating');
+        if (!rating) return false;
+        if (rating.classList.contains('rating-explicit') || rating.classList.contains('rating-mature')) return true;
+        if (Array.from(rating.classList).some(name => name.startsWith('rating-'))) return false;
+        return /^(mature|explicit)$/i.test((rating.title || rating.textContent).trim());
     }
 
     function readHistory(doc, page) {
@@ -2781,7 +2806,6 @@
             const readingId = item.querySelector('a[href*="/readings/"]')
                 ?.getAttribute('href').match(/\/readings\/(\d+)/)?.[1];
             const visits = viewed.match(/Visited\s+([\d,]+)\s+time/i);
-            const rating = item.querySelector('span.rating')?.textContent || '';
             const tags = selector => Array.from(item.querySelectorAll(selector), a => a.textContent.trim());
             readings.push({
                 id: workId || (readingId ? 'reading-' + readingId : 'missing-' + year + '-' + page + '-' + index),
@@ -2790,7 +2814,7 @@
                 url: workId ? location.origin + '/works/' + workId : '#',
                 visits: visits ? Number(visits[1].replace(/,/g, '')) : 1,
                 words: Number(item.querySelector('dd.words')?.textContent.replace(/,/g, '')) || 0,
-                mature: /mature|explicit/i.test(rating) || /Mature|Explicit/.test(item.textContent),
+                mature: isMatureReading(item),
                 author: item.querySelector('h4.heading a[rel="author"]')?.textContent.trim(),
                 fandoms: tags('h5.fandoms a.tag'),
                 relationships: tags('li.relationships a.tag'),
@@ -2837,9 +2861,12 @@
         allWorksDebug = [];
         for (const work of snapshot.works.values()) addCreatorWork(work);
         if (snapshot.works.size) {
-            for (const { year, commenterName } of snapshot.comments.values()) {
+            for (const { workId, year, commenterName } of snapshot.comments.values()) {
+                if (!snapshot.works.has(workId)) continue;
                 initYear(year);
-                addToCounter(yearlyStats[year].creator.commenters, commenterName);
+                const creator = yearlyStats[year].creator;
+                creator.comments++;
+                if (commenterName) addToCounter(creator.commenters, commenterName);
             }
         }
         for (const reading of snapshot.readings.values()) addReading(reading);
@@ -2905,7 +2932,7 @@
             db = await openScanDatabase(username);
             const revision = (await readState(db, 'revision')) || 0;
             const cache = await readState(db, 'cache');
-            if (cache && (!completedUser || cache.savedAt !== displayedAt)) {
+            if (cache?.format === SCAN_FORMAT && (!completedUser || cache.savedAt !== displayedAt)) {
                 while (exportBtn.disabled) await sleep(100);
                 displaySnapshot(cache, username);
             }
@@ -3039,7 +3066,7 @@
         const firstYear = allYears[0];
         const yearsOnAO3 = year - firstYear + 1;
         
-        const hasCreatorData = c && c.works > 0;
+        const hasCreatorData = c && (c.works > 0 || c.comments > 0);
         let A = '—', B = 0, C = 0, D = '0.0', E = 0, F = 0, G = '—', I = 0;
         let R = 0, S = 0, T = '0.0';
         
@@ -3049,11 +3076,9 @@
             S = topRelationship ? topRelationship[1] : 0;
             T = (S / 27000).toFixed(1);
             
-            if (topRelationship && c.words > 0) {
-                R = Math.max(1, Math.round(c.works * (S / c.words)));
-            }
-            
-            B = c.works;
+            R = topRelationship ? c.relationshipWorks[topRelationship[0]] : 0;
+
+            B = c.published;
             C = c.words;
             D = (C / 60000).toFixed(1);
             E = c.kudos;
@@ -3100,29 +3125,36 @@
         const creatorContent = hasCreatorData ? `
             <div class="page-label">✍️ 创作者报告</div>
             <div class="report-section creator" style="flex: 1;">
+                ${B > 0 ? `
                 <div class="report-text">
                     <span class="report-emoji">✍️</span> ${year}年，你开了 <span class="nowrap"><span class="report-highlight coral">${B}</span> 个坑</span>，写下了 <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${D}</span> 本</span>《朝花夕拾》！
                 </div>
-                
+                ` : c.works ? `
+                <div class="report-text">
+                    <span class="report-emoji">✍️</span> ${year}年，你继续填坑，写下了 <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> 字</span>！
+                </div>
+                ` : ''}
+
                 ${A !== '—' ? `
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
-                    <span class="report-emoji">💕</span> 你用情最深的cp是 <span class="report-highlight coral">${escapeHtml(A)}</span>，你为它写了约 <span class="nowrap"><span class="report-highlight">${R}</span> 个</span>故事，<span class="nowrap"><span class="report-number">${S.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${T}</span> 本</span>《老人与海》
+                    <span class="report-emoji">💕</span> 你用情最深的cp是 <span class="report-highlight coral">${escapeHtml(A)}</span>，你为它写了 <span class="nowrap"><span class="report-highlight">${R}</span> 个</span>故事，<span class="nowrap"><span class="report-number">${S.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${T}</span> 本</span>《老人与海》
                 </div>
                 ` : ''}
-                
-                <div class="report-divider"></div>
-                
+
                 ${(E > 0 || F > 0) ? `
+                ${c.works ? '<div class="report-divider"></div>' : ''}
                 <div class="report-text">
-                    <span class="report-emoji">❤️</span> ${E > 0 && F > 0 ? `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个Kudos</span>，<span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> 条评论</span>` : E > 0 ? `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个Kudos</span>` : `你收到了 <span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> 条评论</span>`}
+                    <span class="report-emoji">❤️</span>
+                    ${E ? `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个Kudos</span>。` : ''}
+                    ${F ? `收件箱里有 <span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> 条</span>读者留言。` : ''}
                 </div>
                 ` : ''}
-                
+
                 ${U !== '—' ? `
                 <div class="report-text">
-                    <span class="report-emoji">🏆</span> 你最受欢迎的作品是《<span class="report-highlight coral">${escapeHtml(U)}</span>》，这个故事被翻开过 <span class="nowrap"><span class="report-number">${V.toLocaleString()}</span> 次</span>，${X > 0 ? `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人留下了Kudos</span>，收获了 <span class="nowrap"><span class="report-highlight">${X}</span> 条评论</span>` : `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人</span>都很热爱你的作品，留下了Kudos`}
+                    <span class="report-emoji">🏆</span> 你最受欢迎的作品是《<span class="report-highlight coral">${escapeHtml(U)}</span>》，这个故事累计被翻开过 <span class="nowrap"><span class="report-number">${V.toLocaleString()}</span> 次</span>，${X > 0 ? `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人留下了Kudos</span>，收获了 <span class="nowrap"><span class="report-highlight">${X}</span> 条评论</span>` : `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人</span>都很热爱你的作品，留下了Kudos`}
                 </div>
                 ` : ''}
                 
@@ -3453,7 +3485,7 @@
             const isActive = !hasAnnualReport && i === 0;
             
             const topWorks = [...c.topWorks]
-                .sort((a, b) => b.score - a.score)
+                .sort((a, b) => b.kudos - a.kudos)
                 .slice(0, 3);
             
             const topCommenters = Object.entries(c.commenters)
@@ -3468,7 +3500,7 @@
                 .sort((a, b) => b.visits - a.visits)
                 .slice(0, 5);
             
-            const hasCreatorData = c.works > 0;
+            const hasCreatorData = c.works > 0 || c.comments > 0;
             const hasReaderData = r.fics > 0;
             
             return `
@@ -3491,12 +3523,12 @@
                                 ${yearNumber(c.kudos)}
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">收到的评论</div>
+                                <div class="stat-label">收件箱评论</div>
                                 ${yearNumber(c.comments)}
                             </div>
                         </div>
                         
-                        <div class="subsection-label">${yearIcon('trophy', '#990000')}人气作品</div>
+                        <div class="subsection-label">${yearIcon('trophy', '#990000')}人气作品（累计）</div>
                         ${topWorks.length > 0 ? topWorks.map(w => `
                             <div class="list-item">
                                 <a href="${w.url}" class="work-link list-item-title" target="_blank">${escapeHtml(w.title)}</a>
