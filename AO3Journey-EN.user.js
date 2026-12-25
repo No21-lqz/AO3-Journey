@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: English Edition
 // @namespace    http://tampermonkey.net/
-// @version      1.0.3
+// @version      1.0.4
 // @author       No21-lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -95,6 +95,7 @@
             left: 0;
             width: 100vw;
             height: 100vh;
+            height: 100dvh;
             background: radial-gradient(ellipse at center, ${THEME.paper} 10%, ${THEME.cream} 74%, #ffefc8 100%);
             z-index: 1000000;
             display: none;
@@ -818,6 +819,8 @@
         }
         
         .report-text {
+            overflow-wrap: break-word;
+            overflow-wrap: anywhere;
             font-size: 17px;
             line-height: 1.8;
             color: ${THEME.ink};
@@ -1166,8 +1169,34 @@
             overflow: hidden !important;
         }
         
-        /* Mobile: smaller text for annual report */
-        @media (max-width: 480px) {
+        /* Scale annual cards between phone and desktop widths, including Split View. */
+        @media (max-width: 1024px) {
+            .report-text {
+                font-size: 16px !important;
+                line-height: 1.65 !important;
+            }
+            .report-highlight { font-size: 1.18em !important; }
+            .report-number { font-size: 1.25em !important; }
+        }
+        @media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) {
+            .report-text {
+                font-size: 15px !important;
+                line-height: 1.55 !important;
+                margin-bottom: 8px !important;
+            }
+            .report-text:last-child { margin-bottom: 0 !important; }
+            .report-divider { margin: 8px 0 !important; }
+            .report-footer { margin-top: 8px !important; padding: 8px !important; }
+            .report-highlight { font-size: 1.12em !important; }
+            .report-number { font-size: 1.18em !important; }
+        }
+
+        @media (max-width: 480px), (max-width: 1024px) and (max-height: 480px) {
+            .report-text { font-size: clamp(13px, 3.33vw, 14px) !important; }
+        }
+
+        /* Keep narrow split views compact, including phones in landscape. */
+        @media (max-width: 600px), (max-width: 1024px) and (max-height: 480px) {
             .report-header {
                 padding-top: 15px !important;
                 margin-bottom: 8px;
@@ -1197,12 +1226,9 @@
                 margin-bottom: 6px !important;
             }
             .report-text {
-                font-size: clamp(13px, 3.33vw, 14px) !important;
                 line-height: 1.5 !important;
                 margin-bottom: 6px !important;
-                overflow-wrap: anywhere;
             }
-            .report-text:last-child { margin-bottom: 0 !important; }
             .report-highlight {
                 font-size: 1.06em !important;
             }

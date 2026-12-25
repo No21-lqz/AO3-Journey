@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.3
+// @version      1.0.4
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -458,7 +458,7 @@
             left: 0;
             width: 100vw;
             height: 100vh;
-            height: -webkit-fill-available;
+            height: var(--journey-height, -webkit-fill-available);
             height: 100dvh; /* Follow the visible area as Safari's toolbars move. */
             background: radial-gradient(ellipse at center, ${THEME.paper} 10%, ${THEME.cream} 74%, #ffefc8 100%);
             z-index: 1000000;
@@ -477,6 +477,53 @@
             touch-action: pan-y; /* Allow vertical scrolling */
         }
         
+        #journey-preview[open] {
+            display: flex;
+            flex-direction: column;
+            position: fixed;
+            top: 0;
+            left: 0;
+            z-index: 1000001;
+            box-sizing: border-box;
+            width: 100%;
+            max-width: none;
+            height: var(--journey-height, 100vh);
+            height: 100dvh;
+            max-height: none;
+            margin: 0;
+            padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+                     max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+            border: 0;
+            background: ${THEME.cream};
+            color: ${THEME.ink};
+            text-align: center;
+            font: 15px/1.4 -apple-system, system-ui, sans-serif;
+        }
+        #journey-preview button {
+            min-height: 44px;
+            margin: 4px;
+            padding: 6px 16px;
+            font: inherit;
+            color: ${THEME.ink};
+            border: 0;
+            border-radius: 12px;
+            background: ${THEME.honey};
+        }
+        #journey-preview .preview-scroll {
+            min-height: 0;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            -webkit-overflow-scrolling: touch;
+        }
+        #journey-preview img {
+            display: block;
+            width: 100%;
+            max-width: 650px;
+            height: auto;
+            margin: 0 auto;
+            -webkit-touch-callout: default;
+        }
+
         #journey-wrapper {
             width: 100%;
             max-width: 650px;
@@ -1262,6 +1309,7 @@
             margin-bottom: 12px;
             word-break: break-word;
             overflow-wrap: break-word;
+            overflow-wrap: anywhere;
             -webkit-hyphens: auto;
             hyphens: auto;
         }
@@ -1513,8 +1561,34 @@
             line-height: 1.5;
         }
         
-        /* Mobile: smaller text for annual report */
-        @media (max-width: 480px) {
+        /* Scale annual cards between phone and desktop widths, including Split View. */
+        @media (max-width: 1024px) {
+            .report-text {
+                font-size: 16px !important;
+                line-height: 1.65 !important;
+            }
+            .report-highlight { font-size: 1.18em !important; }
+            .report-number { font-size: 1.25em !important; }
+        }
+        @media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) {
+            .report-text {
+                font-size: 15px !important;
+                line-height: 1.55 !important;
+                margin-bottom: 8px !important;
+            }
+            .report-text:last-child { margin-bottom: 0 !important; }
+            .report-divider { margin: 8px 0 !important; }
+            .report-footer { margin-top: 8px !important; padding: 8px !important; }
+            .report-highlight { font-size: 1.12em !important; }
+            .report-number { font-size: 1.18em !important; }
+        }
+
+        @media (max-width: 480px), (max-width: 1024px) and (max-height: 480px) {
+            .report-text { font-size: clamp(13px, 3.33vw, 14px) !important; }
+        }
+
+        /* Keep narrow split views compact, including phones in landscape. */
+        @media (max-width: 600px), (max-width: 1024px) and (max-height: 480px) {
             .report-header {
                 padding-top: 15px !important;
                 margin-bottom: 8px;
@@ -1546,12 +1620,9 @@
                 border-radius: 10px !important;
             }
             .report-text {
-                font-size: clamp(13px, 3.33vw, 14px) !important;
                 line-height: 1.5 !important;
                 margin-bottom: 6px !important;
-                overflow-wrap: anywhere;
             }
-            .report-text:last-child { margin-bottom: 0 !important; }
             .report-highlight {
                 font-size: 1.06em !important;
             }
@@ -3729,6 +3800,65 @@
         view.style.color = THEME.ink;
     }
 
+    // Keep the PNG in this page if rendering outlasts Safari's user activation.
+    async function shareOrPreview(canvas, year, overlay) {
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+        if (!blob) throw new Error('无法生成 PNG 图片');
+        const file = new File([blob], `AO3-Journey-${year}.png`, { type: 'image/png' });
+        const data = { files: [file], title: `AO3 Journey ${year}`, text: '我的AO3年度报告' };
+        let shareable = false;
+        try {
+            shareable = typeof navigator.share === 'function' &&
+                (!navigator.canShare || navigator.canShare({ files: [file] }));
+            if (shareable) {
+                await navigator.share(data);
+                return;
+            }
+        } catch (err) {
+            debugLog('Showing export preview:', err);
+        }
+
+        const preview = document.createElement('dialog');
+        preview.id = 'journey-preview';
+        preview.setAttribute('aria-label', '年度报告图片预览');
+        preview.innerHTML = `
+            <div role="status">长按图片可保存到相册</div>
+            <div>
+                <button type="button" class="preview-share">重新分享</button>
+                <button type="button" class="preview-close">关闭预览</button>
+            </div>
+            <div class="preview-scroll"><img alt="AO3 年度报告"></div>`;
+        const url = URL.createObjectURL(blob);
+        preview.querySelector('img').src = url;
+        const close = preview.querySelector('.preview-close');
+        const retry = preview.querySelector('.preview-share');
+        const dismiss = () => {
+            preview.remove();
+            URL.revokeObjectURL(url);
+            document.getElementById('export-journey')?.focus({ preventScroll: true });
+        };
+        close.addEventListener('click', dismiss);
+        preview.addEventListener('cancel', event => {
+            event.preventDefault();
+            dismiss();
+        });
+        if (!shareable) retry.remove();
+        else retry.addEventListener('click', async () => {
+            retry.disabled = true;
+            try {
+                await navigator.share(data);
+                dismiss();
+            } catch (err) {
+                preview.querySelector('[role="status"]').textContent = '未完成分享，仍可长按图片保存';
+                retry.disabled = false;
+            }
+        });
+        overlay.appendChild(preview);
+        if (typeof preview.showModal === 'function') preview.showModal();
+        else preview.setAttribute('open', ''); // Safari before 15.4
+        close.focus();
+    }
+
     // ==================== UI CREATION ====================
 
     function createUI() {
@@ -3777,6 +3907,21 @@
             </div>
         `;
         document.body.appendChild(overlay);
+        // Before Safari 15.4, vh includes space behind the browser bars.
+        if (!window.CSS || !CSS.supports('height', '100dvh')) {
+            const viewport = window.visualViewport;
+            const syncHeight = () => {
+                // Let pinch zoom magnify the existing layout without reflowing it.
+                if (viewport && viewport.scale > 1) return;
+                const height = viewport?.height || window.innerHeight;
+                if (height > 0) overlay.style.setProperty('--journey-height', height + 'px');
+            };
+            syncHeight();
+            window.addEventListener('resize', syncHeight);
+            window.addEventListener('pageshow', syncHeight);
+            viewport?.addEventListener('resize', syncHeight);
+        }
+
         
         // Handle fab click/touch
         let fabClicked = false;
@@ -4113,74 +4258,7 @@
                               (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
                 
                 if (isIOS) {
-                    // On iOS, try Web Share API first, then fallback to new tab
-                    const dataUrl = canvas.toDataURL('image/png');
-                    
-                    // Convert to blob for sharing
-                    const response = await fetch(dataUrl);
-                    const blob = await response.blob();
-                    const file = new File([blob], `AO3-Journey-${year}.png`, { type: 'image/png' });
-                    
-                    // Try native share if available
-                    if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-                        try {
-                            await navigator.share({
-                                files: [file],
-                                title: `AO3 Journey ${year}`,
-                                text: '我的AO3年度报告'
-                            });
-                            debugLog('Shared successfully');
-                            return;
-                        } catch (shareErr) {
-                            debugLog('Share failed, opening in new tab:', shareErr);
-                        }
-                    }
-                    
-                    // Fallback: open in new tab with better styling
-                    const newWindow = window.open();
-                    if (newWindow) {
-                        newWindow.document.write(`
-                            <!DOCTYPE html>
-                            <html>
-                            <head>
-                                <meta name="viewport" content="width=device-width, initial-scale=1">
-                                <title>AO3 Journey - ${year}</title>
-                                <style>
-                                    body { 
-                                        margin: 0; 
-                                        padding: 20px;
-                                        background: linear-gradient(135deg, ${THEME.cream} 0%, #ffdf9b 100%);
-                                        min-height: 100vh;
-                                        display: flex;
-                                        flex-direction: column;
-                                        align-items: center;
-                                    }
-                                    .tip {
-                                        background: ${THEME.honey};
-                                        color: ${THEME.ink};
-                                        padding: 12px 20px;
-                                        border-radius: 25px;
-                                        margin-bottom: 20px;
-                                        font-family: -apple-system, sans-serif;
-                                        font-size: 14px;
-                                        text-align: center;
-                                    }
-                                    img {
-                                        max-width: 100%;
-                                        height: auto;
-                                        border-radius: 12px;
-                                        box-shadow: 0 10px 40px rgba(126, 73, 10, 0.2);
-                                    }
-                                </style>
-                            </head>
-                            <body>
-                                <div class="tip">📷 长按图片 → 保存到相册</div>
-                                <img src="${dataUrl}">
-                            </body>
-                            </html>
-                        `);
-                        newWindow.document.close();
-                    }
+                    await shareOrPreview(canvas, year, overlay);
                 } else {
                     // Desktop - use blob download
                     canvas.toBlob((blob) => {
