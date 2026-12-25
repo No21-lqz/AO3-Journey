@@ -72,29 +72,35 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
 - Each AO3 account has its own local cache. When you reopen Journey, you can browse or export your last completed report while it checks for updates. The header shows progress and the time of the last successful update. Keep the AO3 tab open until the update finishes.
 - Journey reuses unchanged creator works and skips the inbox when you have no published works. For reading history and inbox activity, it can reuse older entries after eight consecutive matches with the saved list. If the page count drops or IDs are unreliable, it keeps scanning.
 - Journey saves each completed page and creator work automatically. After an interruption, open Journey in the same browser and AO3 account and choose **OK** to resume. **Cancel** starts a new scan.
-- Use **Refresh** to rescan all years, including older entries you edited or deleted. The new results replace the previous cache after the scan finishes.
+- **Refresh** checks the newest History pages, just like reopening Journey. On a reliable match it stops without fetching older pages. Use **Full check** to find older edits or deletions that leave the page count unchanged. Both actions keep previous years’ reading counts.
 
-**Reading history checks** — Before reusing older records, Journey checks the middle and last pages of the remaining history, adding at most two page requests. If a sample differs, Journey keeps your saved report. Choose **Refresh** to scan everything, or reopen and resume to finish checking history. Edits on unsampled pages can still go undetected.
+**刷新与完整核对**　打开报告或点击「刷新」时，脚本从最新的阅读记录开始，连续匹配 8 条且分页一致后就停止读取旧页。首次建库、分页异常、无法可靠匹配时可能需要读取更多页面。旧页的删改可能不会立即显示，需要时可点「完整核对」。两种操作都会保留往年阅读次数。
 
-**阅读历史抽查**　复用旧记录前会抽查剩余部分的中间页和末页，最多多请求两页。发现不一致时会保留上次报告。点击「刷新」可完整重扫，也可以重新打开并续扫，继续核对阅读历史。未抽中的页面仍可能有遗漏。
+**Annual visits in 1.0.8** — Journey saves cumulative counts by account, work ID and last-visited year. If a work had 3 visits in 2025 and shows 4 in 2026, the reports show 3 and 1. The first known total goes to its last-visited year. When scans span several years, any increase goes to the most recent visit year. A lower counter never subtracts visits. If AO3 resets a counter, new visits may be undercounted until the old total is exceeded.
 
-**Upgrading to 1.0.7** — Journey reads your inbox once to save the total number of entries, including those excluded from the report. You can resume this scan after an interruption. Later updates check that total against new entries before reusing older comments. If the heading omits the total, Journey checks the last page. Upgrades from before 1.0.5 also recheck reading history.
+**1.0.8 跨年重读**　同一作品在 2025 年累计访问 3 次，2026 年变成 4 次，报告会分别计入 3 次和 1 次。同年反复刷新不会重复计算。首次可查的累计次数归入当时的最后访问年。跨多年缺少记录时，新增次数归入最近访问年。如果 AO3 的计数下降，脚本会保留已知最高值。计数重置后，超过旧值前可能少算。
 
-**升级到 1.0.7** 后，首次扫描会核对整个收件箱并保存原始条数，包括未计入报告的记录。中断后可以续扫。后续更新会结合新增记录和收件箱总数，判断能否复用旧评论。标题没有总数时会检查末页。从 1.0.5 之前的版本升级还会重新核对阅读历史。
+**Upgrading** — Update in the same browser and AO3 account. Journey uses existing IndexedDB records and looks for a matching v1.0.0 cache on this site. It reads work IDs from saved AO3 links and leaves the old cache untouched. Older title-only records cannot be matched safely. If a legacy entry lacks per-work metadata, the matching work can supply its rating, words and tags. Clearing site data removes local history. A first scan without a compatible feed may need all pages.
 
-**If several pages shrink to one**, Journey checks again before saving. If only one nonempty page remains, check the list on AO3, then choose **Refresh** and confirm the change. When History is off, you can still view and export your creator report. Previously saved reading data stays in this browser and is hidden from the updated report.
+**升级提醒**　请在原浏览器、原网站和同一 AO3 账号下更新脚本，保留网站数据。脚本会读取已有的 IndexedDB 记录，并尝试按作品链接里的 ID 导入 v1.0.0 缓存，保留旧缓存原样。仅有标题的记录无法可靠匹配。旧记录缺少分级、字数或标签时会参考匹配作品的信息。缺少兼容列表时，首次扫描仍可能读取全部页面。
 
-**列表突然从多页变成一页时**，Journey 会再次检查。如果仍然只有一页且含有记录，请先在 AO3 核对列表，再点击「刷新」并确认。关闭 History 后仍可查看和导出创作报告。以前保存的阅读记录会保留在当前浏览器中，更新后的报告会隐藏这些记录。
+**Upgrading from before 1.0.7** — Journey reads your inbox once to save the total number of entries, including those excluded from the report. You can resume this scan after an interruption. Later updates check that total against new entries before reusing older comments. If the heading omits the total, Journey checks the last page. Upgrades from before 1.0.5 also recheck reading history.
+
+**从 1.0.7 之前的版本升级** 后，首次扫描会核对整个收件箱并保存原始条数，包括未计入报告的记录。中断后可以续扫。后续更新会结合新增记录和收件箱总数，判断能否复用旧评论。标题没有总数时会检查末页。从 1.0.5 之前的版本升级还会重新核对阅读历史。
+
+**If several pages shrink to one**, Journey checks again before saving. If only one nonempty page remains, check the list on AO3, then choose **Full check** and confirm the change. When History is off, you can still view and export your creator report. Previously saved reading data stays in this browser and is hidden from the updated report.
+
+**列表突然从多页变成一页时**，Journey 会再次检查。如果仍然只有一页且含有记录，请先在 AO3 核对列表，再点击「完整核对」并确认。关闭 History 后仍可查看和导出创作报告。以前保存的阅读记录会保留在当前浏览器中，更新后的报告会隐藏这些记录。
 
 ### How counts work | 统计口径
 
 - **Works and ships** — The annual card counts new works by first publication. The numbered year tabs count works active in that year. Words and Kudos are estimated by days from first publication through last update. Rounding preserves each work’s totals. Each distinct relationship gets one work and its full word allocation for the year. Both popularity lists rank by lifetime Kudos.
 - **Comments** — Annual totals count distinct comments in the scanned inbox on works in My Works, including guests and excluding your own replies. Absolute dates take precedence. Relative dates are estimates near year boundaries. Comments removed from the inbox are unavailable on a full scan. Popular work cards show lifetime totals.
-- **Yes, Continue** — This is a proxy using visits to Mature and Explicit works. AO3 history supplies cumulative visits and a last-visited date, so revisits across years cannot be separated reliably.
+- **Yes, Continue** — This estimates visits to Mature and Explicit works using the annual differences above. AO3 History does not provide actual button clicks.
 
 - **创作与 CP**　“开坑”按首次发表年份计数，年份详情的“创作或更新”包含连载年份。字数和 Kudos 按首发至最后更新的天数估算，分年合计与总数一致。一篇 98,000 字的作品同时包含两个 CP 时，两个 CP 各记一篇、各得 98,000 字，作品总字数只记一次。跨年时每个 CP 都获得当年分到的全部字数。两处人气作品都按累计 Kudos 排名。
 - **评论**　按收件箱中自己作品收到的评论逐条去重，计入访客留言，排除本人回复。优先采用明确日期，只有相对时间时推算年份，跨年附近可能有误差。完整扫描无法找回已从收件箱移除的评论。热门作品卡片展示累计数据。
-- **Yes, Continue**　按 Mature 和 Explicit 分级作品的访问次数估算。历史记录中的累计访问次数归入最后访问年，无法区分跨年重读或还原实际点击次数。
+- **Yes, Continue**　按 Mature 和 Explicit 分级作品的访问次数估算。使用上述跨年差额计算，无法还原实际点击次数。
 
 ### 📸 Export Feature
 
@@ -183,7 +189,7 @@ This script:
 - ✅ Reads your public profile and works
 - ✅ Reads your reading history
 - ✅ Reads your inbox for dated comments and your work pages for Kudos totals
-- ✅ Stores scan results and progress locally in your browser’s IndexedDB
+- ✅ Stores scan results, annual visit counts and progress locally in your browser’s IndexedDB
 - ❌ Does **NOT** send any data to external servers
 - ❌ Does **NOT** modify any AO3 content
 

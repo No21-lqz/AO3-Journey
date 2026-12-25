@@ -53,11 +53,13 @@ async function run(script) {
     // Run the same IIFE, replacing only network delay and external assets, and exposing test hooks.
     const loader = document.createElement('script');
     loader.textContent = source.replace('REQUEST_DELAY: 1300', 'REQUEST_DELAY: 0')
+        .replace("localStorage.getItem('ao3_journey_cache')", "window.legacyFixture")
+        .replace('year: new Date().getFullYear(),', 'year: 2026,')
         .replace(/@import url.*fonts.googleapis.*;/g, '')
         .split('https://archiveofourown.org/images/ao3_logos/logo_42.png').join('data:,')
         .split('/images/ao3_logos/logo_42.png').join('data:,')
         .replace(/    \/\/ =+ INITIALIZATION =+/,
-            'window.fixture = { beginExport, startScan, openScanDatabase, readState, commentYear, stats: () => yearlyStats };');
+            'window.fixture = { beginExport, buildReadingArchive, startScan, openScanDatabase, readState, commentYear, stats: () => yearlyStats };');
     document.body.appendChild(loader);
     const api = window.fixture;
     const scan = async (force = false) => {
@@ -165,20 +167,32 @@ async function run(script) {
         await scan(true);
         ids.unshift(199);
         historyPages(ids);
-        check((await scan())[2026].reader.fics === 57, 'shifted samples');
-        check(calls.filter(path => path.startsWith('readings')).join() ===
-            'readings?page=1,readings?page=4,readings?page=6', 'sample only middle and end');
-        ids.splice(36, 1);
-        historyPages(ids);
+        const clickScan = async selector => {
+            calls = [];
+            const button = document.querySelector('#refresh-journey');
+            document.querySelector(selector).click();
+            check(button.disabled, 'scan started by ' + selector);
+            for (let i = 0; i < 1500 && button.disabled; i++) await new Promise(resolve => setTimeout(resolve, 20));
+            check(!button.disabled, 'scan finished');
+            return api.stats();
+        };
+        const historyCalls = () => calls.filter(path => path.startsWith('readings')).join();
+        check((await clickScan('#refresh-journey'))[2026].reader.fics === 57 &&
+            historyCalls() === 'readings?page=1' && !calls.includes('/works/1'), 'incremental refresh after insertion');
+        check((await scan())[2026].reader.fics === 57 && historyCalls() === 'readings?page=1',
+            'unchanged feed stops on first page');
+        // A reported page count inconsistent with the merge must keep the previous report.
+        pages['readings?page=1'] = pages['readings?page=1'].replace('>6</a>', '>7</a>');
         await scan();
         check((await state('cache')).readings.size === 57 && (await state('progress')).rebuildHistory &&
-            /刷新|Refresh/.test(document.querySelector('#journey-sync').textContent), 'warn without overwriting');
+            /完整核对|Full check/.test(document.querySelector('#journey-sync').textContent), 'warn without overwriting');
+        ids.splice(36, 1);
+        historyPages(ids);
         check((await scan())[2026].reader.fics === 56 && calls.includes('readings?page=2'), 'rebuild on resume');
         ids.pop();
         historyPages(ids);
-        await scan();
-        check((await state('progress')).rebuildHistory, 'last page deletion');
-        check((await scan(true))[2026].reader.fics === 55 && !(await state('progress')), 'manual refresh');
+        check((await clickScan('#journey-recheck'))[2026].reader.fics === 55 && calls.includes('readings?page=6') &&
+            !(await state('progress')), 'full check detects last page deletion');
 
         const many = Array.from({ length: 80 }, (_, i) => 300 + i);
         historyPages(many);
@@ -280,6 +294,69 @@ async function run(script) {
         onlyReader.finish();
         pages['readings?page=1'] = '<h2 class="heading">History</h2><h3 class="landmark">List of History Items</h3>';
         check(!Object.keys(await scan(true)).length && !(await state('progress')), 'genuine empty account');
+
+        // Start from an old IndexedDB snapshot and a title-keyed v1.0.0 mobile cache.
+        const probe = await state('cache');
+        delete probe.readingArchive;
+        const oldRow = { id: '777', year: 2025, title: 'Same title', url: '/works/777', visits: 3,
+            mature: true, words: 80, author: 'Old author', tags: [], fandoms: [], relationships: [] };
+        probe.readings = new Map([['777', oldRow]]);
+        const seed = await api.openScanDatabase(user);
+        await new Promise((resolve, reject) => {
+            const tx = seed.transaction('state', 'readwrite');
+            tx.objectStore('state').put(probe, 'cache');
+            tx.oncomplete = resolve;
+            tx.onabort = () => reject(tx.error);
+        });
+        seed.close();
+        const old = { username: user, version: 4, data: {
+            2024: { reader: { workVisits: { Previous: { url: '/works/778', visits: 1 } } } },
+            2025: { reader: { workVisits: {
+                'Same title': { url: 'https://archiveofourown.org/works/778/chapters/2', visits: 3 },
+                Unknown: { url: '#', visits: 99 }, Foreign: { url: 'https://example.org/works/779', visits: 7 }
+            } } }
+        } };
+        window.legacyFixture = JSON.stringify(old);
+        check(api.buildReadingArchive(user + 'Other', null, new Map()).size === 0, 'ignore another account');
+        const live = new Map([['777', { ...oldRow, year: 2026, visits: 4, mature: false }]]);
+        const early = api.buildReadingArchive(user, { readings: probe.readings }, live);
+        check(early.get('777')[0].visits === 3 && !early.get('777')[0].mature,
+            'unverified ratings from old versions cannot count as mature');
+        const latest = count => {
+            pages['readings?page=1'] = reading(777, 'mature', count) + reading(778, 'explicit', 4) + reading(779);
+        };
+        latest(4);
+        const split = await scan(true);
+        const visits = (stats, year, id) => stats[year]?.reader.workVisits[id]?.visits || 0;
+        check(visits(split, 2025, 777) === 3 && visits(split, 2026, 777) === 1 &&
+            split[2025].reader.authors['Old author'].visits === 3, '3 to 4 on a full check after upgrade');
+        check(visits(split, 2024, 778) === 1 && visits(split, 2025, 778) === 2 &&
+            visits(split, 2026, 778) === 1 && visits(split, 2025, 779) === 0 &&
+            split[2026].reader.matureClicks === 2, 'legacy import, rating and ID matching');
+        check(split[2025].reader.words === 180 && split[2026].reader.words === 300, 'count words once per work per year');
+        window.legacyFixture = null;
+        check(visits(await clickScan('#refresh-journey'), 2026, 777) === 1, 'same counter after refresh');
+        latest(6);
+        check(visits(await scan(), 2026, 777) === 3, 'subsequent visits in same year');
+        latest(2);
+        check(visits(await scan(true), 2026, 777) === 3, 'counter regression keeps saved visits');
+        latest(6);
+        check(visits(await scan(), 2026, 777) === 3, 'recovery does not double count');
+        pages['readings?page=1'] = reading(777, 'mature', 8).replace('Jan 2026', 'Jan 2028');
+        const later = await clickScan('#journey-recheck');
+        check(visits(later, 2025, 777) === 3 && visits(later, 2026, 777) === 3 &&
+            visits(later, 2027, 777) === 0 && visits(later, 2028, 777) === 2 &&
+            visits(later, 2025, 778) === 2, 'multi-year gap and missing older work');
+        pages['readings?page=1'] = '<ol class="pagination"><li><a>2</a></li></ol>' +
+            reading(777, 'mature', 9).replace('Jan 2026', 'Jan 2028');
+        delete pages['readings?page=2'];
+        await scan(true);
+        check((await state('cache')).readings.get('777').visits === 8 && await state('progress'),
+            'interruption preserves the committed baseline');
+        pages['readings?page=2'] = pages['readings?page=1'].replace('/works/777', '/works/888');
+        const resumed = await scan();
+        check(visits(resumed, 2028, 777) === 3 && visits(resumed, 2025, 777) === 3,
+            'resume applies the extra visit once');
     } finally {
         indexedDB.deleteDatabase('ao3-journey-v1-' + user);
     }

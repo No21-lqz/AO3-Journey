@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: English Edition
 // @namespace    http://tampermonkey.net/
-// @version      1.0.7
+// @version      1.0.8
 // @author       No21-lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -145,6 +145,17 @@
             line-height: 1.45;
             overflow-wrap: anywhere;
         }
+        #journey-recheck {
+            background: none !important;
+            border: 0 !important;
+            box-shadow: none !important;
+            padding: 4px !important;
+            color: ${THEME.accent} !important;
+            font-size: 12px !important;
+            text-decoration: underline !important;
+            cursor: pointer;
+        }
+        #journey-recheck[hidden] { display: none !important; }
         #journey-sync-step:not(:empty)::before {
             content: ' · ';
         }
@@ -1779,19 +1790,101 @@
         };
     }
 
-    // Verify the merged order, not old page numbers: new visits can shift every boundary.
-    async function checkHistorySamples(items, pageSize, throughPage, total, read) {
-        if (!pageSize || Math.ceil(items.size / pageSize) !== total) return false;
-        const middle = Math.ceil((throughPage + total) / 2);
-        const ordered = Array.from(items.values());
-        for (const page of new Set([middle, total])) {
-            const sample = await read(page);
-            const expected = ordered.slice((page - 1) * pageSize, page * pageSize);
-            if (sample.total !== total || JSON.stringify(sample.items) !== JSON.stringify(expected)) {
-                return false;
+    // v1.0.0 keyed its yearly totals by title. Match only an AO3 work URL
+    // belonging to this account. Never delete the source, even after migration.
+    function importLegacyVisits(username, previous, current, remember) {
+        let legacy;
+        try {
+            legacy = JSON.parse(localStorage.getItem('ao3_journey_cache'));
+        } catch {
+            return; // Storage disabled or unreadable.
+        }
+        if (legacy?.username !== username || ![2, 4].includes(legacy.version)) return;
+        for (const [key, stats] of Object.entries(legacy.data || {})) {
+            if (!/^20\d\d$/.test(key) || Number(key) > new Date().getFullYear()) continue;
+            for (const [title, row] of Object.entries(stats?.reader?.workVisits || {})) {
+                if (!Number.isSafeInteger(row?.visits) || row.visits < 1) continue;
+                const id = typeof row.url === 'string' &&
+                    row.url.match(/^(?:https?:\/\/(?:www\.)?archiveofourown\.org)?\/works\/(\d+)(?:[/?#]|$)/i)?.[1];
+                if (!id) continue;
+                // The old per-work table did not store ratings, words or tags.
+                const details = previous?.get(id) || current.get(id);
+                remember({
+                    words: 0, fandoms: [], relationships: [], tags: [], ...details,
+                    id, title, year: Number(key), visits: row.visits, url: location.origin + '/works/' + id
+                });
             }
         }
-        return true;
+    }
+
+    // Keep cumulative observations separate from the ordered AO3 feed. A work
+    // seen in only one year normally needs no extra copy in IndexedDB.
+    function buildReadingArchive(username, saved, current) {
+        const archive = new Map(saved?.readingArchive);
+        const previous = saved?.readings;
+        function remember(item) {
+            if (!item || !/^(?:reading-)?\d+$/.test(item.id) || !Number.isInteger(item.year) ||
+                !Number.isSafeInteger(item.visits) || item.visits < 1) return;
+            const live = current.get(item.id);
+            if (live && live.year === item.year && live.visits >= item.visits) return;
+            const years = (archive.get(item.id) || []).slice();
+            const index = years.findIndex(entry => entry.year === item.year);
+            if (index < 0) {
+                years.push(item);
+                years.sort((a, b) => a.year - b.year);
+            } else if (item.visits >= years[index].visits) {
+                years[index] = item;
+            }
+            archive.set(item.id, years);
+        }
+        // Earlier IndexedDB formats inferred ratings from titles. A migration
+        // may reuse their visit counts, but only a verified rating counts here.
+        const strictRatings = saved?.format === SCAN_FORMAT;
+        if (!saved?.readingArchive) {
+            importLegacyVisits(username, strictRatings ? previous : null, current, remember);
+        }
+        if (previous) {
+            for (const item of previous.values()) {
+                if (item === current.get(item.id)) continue;
+                remember(strictRatings ? item : { ...item, mature: !!current.get(item.id)?.mature });
+            }
+        }
+        // A previously missing work may have returned, or a lower counter may
+        // have caught up. Keep the larger observation for each year.
+        for (const [id, years] of archive) {
+            const live = current.get(id);
+            if (!live) continue;
+            const kept = years.filter(row => row.year !== live.year || row.visits > live.visits);
+            if (!kept.length) archive.delete(id);
+            else if (kept.length !== years.length) archive.set(id, kept);
+        }
+        return archive;
+    }
+
+    function addAnnualReadings(snapshot) {
+        const { readings, readingArchive } = snapshot;
+        function replay(older, live) {
+            let total = 0;
+            // A counter decrease or a stale response must not create visits.
+            const rows = live ? [...older, live].sort((a, b) => a.year - b.year || b.visits - a.visits) : older;
+            for (const row of rows) {
+                const visits = row.visits - total;
+                if (visits <= 0) continue;
+                total = row.visits;
+                if (live || row.year < snapshot.year) addReading({ ...row, visits });
+            }
+        }
+        for (const item of readings.values()) {
+            const older = readingArchive?.get(item.id);
+            if (older) replay(older, item);
+            else addReading(item);
+        }
+        // Keep past years when a work disappears from the current History list.
+        if (readingArchive) {
+            for (const [id, years] of readingArchive) {
+                if (!readings.has(id)) replay(years, null);
+            }
+        }
     }
 
     // A failed request or a generic preferences page is not proof that History is off.
@@ -1835,8 +1928,8 @@
             if (resume) progress = previous;
         }
 
-        const refresh = forceFullScan || progress?.fromYear === null;
-        const cache = refresh ? null : savedCache;
+        const fullScan = forceFullScan || progress?.fromYear === null;
+        const cache = fullScan ? null : savedCache;
         const savedPages = progress ? await loadCheckpoints(db) : new Map();
         // Old checkpoints stored work signatures on listing rows only. Recover
         // them so an upgrade can reuse verified detail pages during a long scan.
@@ -1861,7 +1954,7 @@
         }
 
         // Always use the scope of the original scan, including a resumed manual
-        // refresh or a scan that crosses New Year's Day.
+        // full check or a scan that crosses New Year's Day.
         const fromYear = progress.fromYear;
         if (fromYear !== null && cache?.year !== fromYear) {
             throw new Error('Missing base cache. Choose a new scan when reopening Journey.');
@@ -1931,7 +2024,7 @@
                     (checked.inboxTotal > checked.rowCount || first.rowCount !== checked.rowCount ||
                      JSON.stringify(first.items) !== JSON.stringify(checked.items) ||
                      (checked.rowCount > 0 && (!forceFullScan || !confirm('Only one page remains after checking twice. Replace the previous multi-page list?'))))) {
-                    throw new Error('Unexpected loss of pagination. Report kept. Check AO3 and use Refresh.');
+                    throw new Error('Unexpected loss of pagination. Report kept. Check AO3 and use Full check.');
                 }
                 first = checked;
             }
@@ -2017,7 +2110,7 @@
                     inboxTotal = expected;
                 }
                 if (reuseTail()) {
-                    if (verifyTail) await verifyTail(first.items.length, page, total, read);
+                    if (verifyTail) await verifyTail(first.items.length, total);
                     return;
                 }
             }
@@ -2063,19 +2156,23 @@
         }
         const history = feedMerger(compatible && !progress.rebuildHistory ? cache.readings : null);
         await scanPages('readings', 45, 98, readHistory, history.add, history.reuseTail,
-            async (pageSize, page, total, read) => {
-                if (await checkHistorySamples(history.items, pageSize, page, total, read)) return;
+            async (pageSize, total) => {
+                // Stop at the overlap without fetching unchanged middle or last pages.
+                if (pageSize && Math.ceil(history.items.size / pageSize) === total) return;
                 // Don't commit a suspect merge. Resuming must fetch the remaining history
                 // instead of repeatedly stopping at the same eight matching records.
                 progress.rebuildHistory = true;
                 progress.label = 'Reading history changed';
                 progress.savedAt = Date.now();
                 await commitScan(db, revision, state => state.put(progress, 'progress'));
-                const error = new Error('Reading history changed. Showing the saved report. Click Refresh for a full scan or reopen and resume to recheck history.');
+                const error = new Error('Reading history changed. Showing the saved report. Use Full check or resume the scan to verify history.');
                 error.name = 'HistoryMismatch';
                 throw error;
             });
 
+        // Even an explicit full check must retain earlier annual baselines.
+        const readings = historyDisabled && savedCache?.format === SCAN_FORMAT
+            ? savedCache.readings : history.items;
         const snapshot = {
             format: SCAN_FORMAT,
             year: progress.year,
@@ -2086,8 +2183,8 @@
             inboxTotal,
             historyDisabled,
             comments: inbox.items,
-            // Keep the previous records privately cached, but hide them while History is off.
-            readings: historyDisabled && savedCache?.format === SCAN_FORMAT ? savedCache.readings : history.items
+            readings,
+            readingArchive: buildReadingArchive(username, savedCache, readings)
         };
         await commitScan(db, revision, (state, pages) => {
             state.put(snapshot, 'cache');
@@ -2440,7 +2537,7 @@
             }
         }
         if (!snapshot.historyDisabled) {
-            for (const reading of snapshot.readings.values()) addReading(reading);
+            addAnnualReadings(snapshot);
         }
 
         if (CONFIG.DEBUG_MODE) {
@@ -2478,6 +2575,8 @@
         const step = document.getElementById('journey-sync-step');
         step.textContent = '';
         refreshBtn.disabled = true;
+        const recheck = document.getElementById('journey-recheck');
+        recheck.hidden = true;
         let db;
         try {
             const username = getLoggedInUsername();
@@ -2540,6 +2639,7 @@
             step.textContent = '';
             db?.close();
             refreshBtn.disabled = false;
+            recheck.hidden = !completedUser;
             isScanning = false;
         }
     }
@@ -4168,11 +4268,11 @@
                         <h2 id="journey-title">AO3 Journey</h2>
                     </div>
                     <div id="journey-header-buttons">
-                        <button id="refresh-journey" title="Refresh all data (ignore cache)">🔄 Refresh</button>
+                        <button id="refresh-journey" title="Check for new activity">🔄 Refresh</button>
                         <button id="export-journey">📷 Export</button>
                         <button id="close-journey">✕ Close</button>
                     </div>
-                    <div><span id="journey-sync" role="status"></span><span id="journey-sync-step"></span></div>
+                    <div><span id="journey-sync" role="status"></span><span id="journey-sync-step"></span> <button type="button" id="journey-recheck" hidden>Full check</button></div>
                     <div id="annual-report-banner"></div>
                     <div id="year-tabs"></div>
                 </div>
@@ -4210,18 +4310,12 @@
         const exportBtn = document.getElementById('export-journey');
         exportBtn.addEventListener('click', () => exportJourney(exportBtn));
         
-        // Handle refresh button click (force full scan)
-        const refreshBtn = document.getElementById('refresh-journey');
-        refreshBtn.addEventListener('click', async () => {
-            if (isScanning) return;
-            
-            // Show confirmation
-            if (!confirm('This will refresh all data and may take several minutes. Continue?')) {
-                return;
-            }
-            
-            await startScan(true);
+        // Refresh uses the same incremental scan as reopening Journey.
+        document.getElementById('refresh-journey').addEventListener('click', () => startScan());
+        document.getElementById('journey-recheck').addEventListener('click', () => {
+            if (!isScanning && confirm('Check every page for changes? This may take a few minutes. Previous years’ reading counts will be kept.')) startScan(true);
         });
+
     }
 
     // ==================== INITIALIZATION ====================
