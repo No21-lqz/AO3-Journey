@@ -40,9 +40,20 @@ async function run(script) {
     let calls = [];
     window.confirm = () => true;
     let redirected = false;
+    window.mockYear = 2026;
+    let once;
+    let initialNotice = false, backgroundNotice = false;
     window.fetch = async url => {
         const key = url.replace(location.origin + '/users/' + user + '/', '').replace(location.origin, '');
         calls.push(key);
+        const warning = /暂停浏览 AO3|pause browsing AO3/;
+        initialNotice = initialNotice || warning.test(document.querySelector('#progress-detail').textContent);
+        backgroundNotice = backgroundNotice || warning.test(document.querySelector('#journey-sync-step').textContent);
+        if (once && once.key === key) {
+            const body = once.body;
+            once = null;
+            return new Response(greeting.outerHTML + '<div id="main">' + body + '</div>');
+        }
         if (!(key in pages)) throw new Error('Simulated interruption at ' + key);
         const response = new Response(greeting.outerHTML + '<div id="main">' + pages[key] + '</div>');
         if (redirected && key === 'readings?page=1') {
@@ -54,7 +65,7 @@ async function run(script) {
     const loader = document.createElement('script');
     loader.textContent = source.replace('REQUEST_DELAY: 1300', 'REQUEST_DELAY: 0')
         .replace("localStorage.getItem('ao3_journey_cache')", "window.legacyFixture")
-        .replace('year: new Date().getFullYear(),', 'year: 2026,')
+        .replace('return new Date().getFullYear();', 'return window.mockYear;')
         .replace(/@import url.*fonts.googleapis.*;/g, '')
         .split('https://archiveofourown.org/images/ao3_logos/logo_42.png').join('data:,')
         .split('/images/ao3_logos/logo_42.png').join('data:,')
@@ -142,6 +153,25 @@ async function run(script) {
                     ids.slice(10 * (page - 1), 10 * page).map(id => comment(id, 1, 'Reader', '1 Jan 2026')).join('');
             }
         };
+        check(initialNotice && backgroundNotice, 'warn about browsing during initial and background scans');
+        const twenty = Array.from({ length: 20 }, (_, i) => i + 1);
+        inboxPages(twenty);
+        await scan(true);
+        const shifted = pages['inbox?page=2'].replace(comment(11, 1, 'Reader', '1 Jan 2026'),
+            comment(10, 1, 'Reader', '1 Jan 2026'));
+        once = { key: 'inbox?page=2', body: shifted };
+        await scan(true);
+        check(calls.filter(key => key === 'inbox?page=1').length === 2 &&
+            calls.filter(key => key === 'works?page=1').length === 1 &&
+            (await state('cache')).comments.size === 20 && !(await state('progress')), 'retry only the changing inbox');
+        const savedAt = (await state('cache')).savedAt;
+        pages['inbox?page=2'] = shifted;
+        await scan(true);
+        check((await state('cache')).savedAt === savedAt && (await state('progress')).rebuildInbox &&
+            calls.filter(key => key === 'inbox?page=2').length === 2, 'persistent overlap protects the saved report');
+        inboxPages(twenty);
+        check((await scan())[2026].creator.comments === 20 && calls.includes('inbox?page=2') &&
+            !(await state('progress')), 'clean resumption without broken inbox pages');
         const comments = Array.from({ length: 57 }, (_, i) => i + 1);
         inboxPages(comments);
         check((await scan(true))[2026].creator.comments === 57, 'inbox baseline');
@@ -317,16 +347,25 @@ async function run(script) {
             } } }
         } };
         window.legacyFixture = JSON.stringify(old);
-        check(api.buildReadingArchive(user + 'Other', null, new Map()).size === 0, 'ignore another account');
+        check(api.buildReadingArchive(user + 'Other', null, new Map()).readingArchive.size === 0, 'ignore another account');
         const live = new Map([['777', { ...oldRow, year: 2026, visits: 4, mature: false }]]);
-        const early = api.buildReadingArchive(user, { readings: probe.readings }, live);
+        const early = api.buildReadingArchive(user, { readings: probe.readings }, live).readingArchive;
         check(early.get('777')[0].visits === 3 && !early.get('777')[0].mature,
             'unverified ratings from old versions cannot count as mature');
         const latest = count => {
             pages['readings?page=1'] = reading(777, 'mature', count) + reading(778, 'explicit', 4) + reading(779);
         };
         latest(4);
-        const split = await scan(true);
+        Object.defineProperty(window, 'legacyFixture', { configurable: true,
+            get() { throw new DOMException('Storage temporarily unavailable', 'InvalidStateError'); }
+        });
+        await scan(true);
+        check(!(await state('cache')).legacyVisitsImported && !(await state('progress')),
+            'blocked legacy storage does not prevent scanning or mark migration complete');
+        delete window.legacyFixture;
+        window.legacyFixture = JSON.stringify(old);
+        const split = await scan();
+        check((await state('cache')).legacyVisitsImported, 'migration retries after storage returns');
         const visits = (stats, year, id) => stats[year]?.reader.workVisits[id]?.visits || 0;
         check(visits(split, 2025, 777) === 3 && visits(split, 2026, 777) === 1 &&
             split[2025].reader.authors['Old author'].visits === 3, '3 to 4 on a full check after upgrade');
@@ -357,6 +396,45 @@ async function run(script) {
         const resumed = await scan();
         check(visits(resumed, 2028, 777) === 3 && visits(resumed, 2025, 777) === 3,
             'resume applies the extra visit once');
+
+        // Two consecutive interruptions across New Year, then a full check.
+        const twoPages = '<ol class="pagination"><li><a>2</a></li></ol>';
+        const observed = (year, count) => twoPages + reading(901, 'mature', count).replace('Jan 2026', 'Jan ' + year);
+        window.mockYear = 2025;
+        pages['readings?page=1'] = observed(2025, 3);
+        delete pages['readings?page=2'];
+        await scan(true);
+        check((await state('progress')).year === 2025, 'December checkpoint');
+        window.mockYear = 2026;
+        pages['readings?page=1'] = observed(2026, 4);
+        await scan();
+        check((await state('priorVisits')).get('2025:901').visits === 3, 'keep December after a second interruption');
+        window.mockYear = 2027;
+        pages['readings?page=1'] = observed(2027, 5);
+        pages['readings?page=2'] = twoPages + reading(902);
+        for (const force of [false, true]) {
+            const report = await scan(force);
+            check(visits(report, 2025, 901) === 3 && visits(report, 2026, 901) === 1 &&
+                visits(report, 2027, 901) === 1 && (await state('cache')).year === 2027 &&
+                !(await state('priorVisits')), 'checkpoints applied once across years');
+        }
+        // A removed work still has the same reading form. Keep the known
+        // title, word count and rating even after the work link disappears.
+        const form = '<form action="/users/' + user + '/readings/9109?page=1"></form>';
+        const known = reading(910, 'mature', 4).replace('</li>', form + '</li>');
+        pages['readings?page=1'] = known;
+        const before = await scan(true);
+        pages['readings?page=1'] = '<li class="deleted reading"><h4 class="viewed heading">' +
+            'Deleted work, last visited 1 Jan 2026</h4>' + form + '</li>';
+        const after = await scan();
+        check(visits(after, 2026, 910) === 4 && !visits(after, 2026, 'reading-9109') &&
+            after[2026].reader.fics === before[2026].reader.fics &&
+            after[2026].reader.words === before[2026].reader.words &&
+            after[2026].reader.matureClicks === before[2026].reader.matureClicks, 'deleted work counted once');
+        pages['readings?page=1'] = known.replace('Jan 2026', 'Jan 2027').replace('Visited 4', 'Visited 5');
+        const restored = await scan(true);
+        check(visits(restored, 2026, 910) === 4 && visits(restored, 2027, 910) === 1 &&
+            !visits(restored, 2026, 'reading-9109'), 'work returns with a single extra visit');
     } finally {
         indexedDB.deleteDatabase('ao3-journey-v1-' + user);
     }

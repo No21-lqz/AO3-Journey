@@ -69,6 +69,10 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
 
 ### 💾 Smart Caching
 
+**While scanning, pause browsing AO3 on all devices using this account.** Opening works can move entries between pages and make the report inaccurate. You can still view your saved Journey report.
+
+**扫描期间请暂停在其他标签页和设备上用同一账号浏览 AO3。** 打开作品可能改变历史记录的分页，导致统计不准确。仍可查看已保存的 Journey 报告。
+
 - Each AO3 account has its own local cache. When you reopen Journey, you can browse or export your last completed report while it checks for updates. The header shows progress and the time of the last successful update. Keep the AO3 tab open until the update finishes.
 - Journey reuses unchanged creator works and skips the inbox when you have no published works. For reading history and inbox activity, it can reuse older entries after eight consecutive matches with the saved list. If the page count drops or IDs are unreliable, it keeps scanning.
 - Journey saves each completed page and creator work automatically. After an interruption, open Journey in the same browser and AO3 account and choose **OK** to resume. **Cancel** starts a new scan.
@@ -76,9 +80,23 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
 
 **刷新与完整核对**　打开报告或点击「刷新」时，脚本从最新的阅读记录开始，连续匹配 8 条且分页一致后就停止读取旧页。首次建库、分页异常、无法可靠匹配时可能需要读取更多页面。旧页的删改可能不会立即显示，需要时可点「完整核对」。两种操作都会保留往年阅读次数。
 
-**Annual visits in 1.0.8** — Journey saves cumulative counts by account, work ID and last-visited year. If a work had 3 visits in 2025 and shows 4 in 2026, the reports show 3 and 1. The first known total goes to its last-visited year. When scans span several years, any increase goes to the most recent visit year. A lower counter never subtracts visits. If AO3 resets a counter, new visits may be undercounted until the old total is exceeded.
+**New in 1.0.9**
 
-**1.0.8 跨年重读**　同一作品在 2025 年累计访问 3 次，2026 年变成 4 次，报告会分别计入 3 次和 1 次。同年反复刷新不会重复计算。首次可查的累计次数归入当时的最后访问年。跨多年缺少记录时，新增次数归入最近访问年。如果 AO3 的计数下降，脚本会保留已知最高值。计数重置后，超过旧值前可能少算。
+- When a scan crosses New Year, Journey preserves the previous years’ visit counts from completed pages before it replaces any checkpoints. A second interruption keeps these counts available.
+- Journey remembers AO3 reading IDs alongside work IDs. If an author deletes a work, an exact match keeps its last known details and avoids counting the placeholder twice. Older records without a saved ID pair may be impossible to match. **Full check** can collect these pairs for works still visible.
+- If inbox pages overlap or their totals change, Journey rechecks the inbox once. If it still cannot verify the list, it keeps the saved report. Older inbox caches with unverified totals may require a one-time recheck.
+- If the browser temporarily blocks access to the v1.0.0 cache, a later update retries the import. The source stays untouched.
+
+**1.0.9 更新**
+
+- 跨年续扫时，脚本会先保存已完成页面中的往年访问次数。再次中断也会保留这些次数。
+- 脚本会同时记录作品 ID 和阅读记录 ID。作者删文后，能准确匹配的记录会沿用已保存的作品信息，避免重复计数。升级前已经删除且缺少对应 ID 的作品可能无法匹配。「完整核对」可为仍可见的作品补存这组 ID。
+- 收件箱翻页时如果出现重复评论或总数变化，脚本会单独复查一次收件箱。复查后仍不一致时保留上次报告。旧版收件箱的条数无法核实时，升级后可能需要完整核对一次收件箱。
+- 如果浏览器暂时无法读取 v1.0.0 缓存，下次更新会重试导入，原缓存保留不变。
+
+**Annual visits** — Journey saves cumulative counts by account, work ID and last-visited year. If a work had 3 visits in 2025 and shows 4 in 2026, the reports show 3 and 1. The first known total goes to its last-visited year. When scans span several years, any increase goes to the most recent visit year. A lower counter never subtracts visits. If AO3 resets a counter, new visits may be undercounted until the old total is exceeded.
+
+**跨年重读**　同一作品在 2025 年累计访问 3 次，2026 年变成 4 次，报告会分别计入 3 次和 1 次。同年反复刷新不会重复计算。首次可查的累计次数归入当时的最后访问年。跨多年缺少记录时，新增次数归入最近访问年。如果 AO3 的计数下降，脚本会保留已知最高值。计数重置后，超过旧值前可能少算。
 
 **Upgrading** — Update in the same browser and AO3 account. Journey uses existing IndexedDB records and looks for a matching v1.0.0 cache on this site. It reads work IDs from saved AO3 links and leaves the old cache untouched. Older title-only records cannot be matched safely. If a legacy entry lacks per-work metadata, the matching work can supply its rating, words and tags. Clearing site data removes local history. A first scan without a compatible feed may need all pages.
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.8
+// @version      1.0.9
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -2354,6 +2354,29 @@
         };
     }
 
+    // AO3 keeps the same removal form when the work link disappears. Only
+    // associate a placeholder with an exact reading ID from this account.
+    function readingIdentities(saved, pending) {
+        const works = new Map();
+        function track(row) {
+            if (!row.readingId || !/^\d+$/.test(row.id)) return;
+            const key = 'reading-' + row.readingId;
+            const old = works.get(key);
+            if (!old || row.visits >= old.visits) works.set(key, row);
+        }
+        saved?.readingArchive?.forEach(years => years.forEach(track));
+        saved?.readings?.forEach(track);
+        pending.forEach(track);
+        function resolve(row) {
+            const work = works.get(row.id);
+            if (!work) return row;
+            // The placeholder has no visit count. Use the known observation,
+            // retaining a strictly earlier baseline if the work has returned.
+            return row.year < work.year ? { ...work, year: row.year, visits: row.visits } : work;
+        }
+        return { track, resolve };
+    }
+
     // v1.0.0 keyed its yearly totals by title. Match only an AO3 work URL
     // belonging to this account. Never delete the source, even after migration.
     function importLegacyVisits(username, previous, current, remember) {
@@ -2361,9 +2384,10 @@
         try {
             legacy = JSON.parse(localStorage.getItem('ao3_journey_cache'));
         } catch {
-            return; // Storage disabled or unreadable.
+            return false; // Retry on a later scan if storage becomes available.
         }
-        if (legacy?.username !== username || ![2, 4].includes(legacy.version)) return;
+        if (legacy?.username !== username || ![2, 4].includes(legacy.version) ||
+            !legacy.data || typeof legacy.data !== 'object') return false;
         for (const [key, stats] of Object.entries(legacy.data || {})) {
             if (!/^20\d\d$/.test(key) || Number(key) > new Date().getFullYear()) continue;
             for (const [title, row] of Object.entries(stats?.reader?.workVisits || {})) {
@@ -2379,12 +2403,16 @@
                 });
             }
         }
+        return true;
     }
 
     // Keep cumulative observations separate from the ordered AO3 feed. A work
     // seen in only one year normally needs no extra copy in IndexedDB.
-    function buildReadingArchive(username, saved, current) {
+    function buildReadingArchive(username, saved, current, priorVisits = new Map(),
+                                 identities = readingIdentities(saved, priorVisits)) {
         const archive = new Map(saved?.readingArchive);
+        const { track, resolve } = identities;
+        current.forEach(track);
         const previous = saved?.readings;
         function remember(item) {
             if (!item || !/^(?:reading-)?\d+$/.test(item.id) || !Number.isInteger(item.year) ||
@@ -2401,16 +2429,32 @@
             }
             archive.set(item.id, years);
         }
+        // A work can also reappear during a single scan.
+        for (const [id, row] of current) {
+            if (!id.startsWith('reading-')) continue;
+            const known = resolve(row);
+            if (known.id === id || !current.has(known.id)) continue;
+            if (current === previous) current = new Map(current);
+            current.delete(id);
+            remember(known);
+        }
+        // Fold archived placeholders into the same work on its return.
+        for (const [id, years] of archive) {
+            if (!id.startsWith('reading-') || !years.length || resolve(years[0]).id === id) continue;
+            archive.delete(id);
+            years.forEach(row => remember(resolve(row)));
+        }
         // Earlier IndexedDB formats inferred ratings from titles. A migration
         // may reuse their visit counts, but only a verified rating counts here.
         const strictRatings = saved?.format === SCAN_FORMAT;
-        if (!saved?.readingArchive) {
+        // An archive may exist even if the previous legacy read failed.
+        const legacyVisitsImported = saved?.legacyVisitsImported === true ||
             importLegacyVisits(username, strictRatings ? previous : null, current, remember);
-        }
+        priorVisits.forEach(row => remember(resolve(row)));
         if (previous) {
             for (const item of previous.values()) {
                 if (item === current.get(item.id)) continue;
-                remember(strictRatings ? item : { ...item, mature: !!current.get(item.id)?.mature });
+                remember(resolve(strictRatings ? item : { ...item, mature: !!current.get(item.id)?.mature }));
             }
         }
         // A previously missing work may have returned, or a lower counter may
@@ -2422,7 +2466,7 @@
             if (!kept.length) archive.delete(id);
             else if (kept.length !== years.length) archive.set(id, kept);
         }
-        return archive;
+        return { readings: current, readingArchive: archive, legacyVisitsImported };
     }
 
     function addAnnualReadings(snapshot) {
@@ -2474,11 +2518,17 @@
         for (let i = 1; i < saved.length - 1; i++) {
             const page = saved[i];
             if (page.items.length !== size || (page.rowCount ?? size) !== size) return null;
-            shifted.push({ ...page, total: first.total, inboxTotal: first.inboxTotal, items: carry.concat(page.items.slice(0, -additions)) });
+            const items = carry.concat(page.items.slice(0, -additions));
+            const inboxIds = page.inboxIds && items.map(item => item.id);
+            shifted.push({ ...page, total: first.total, inboxTotal: first.inboxTotal, items, inboxIds });
             carry = page.items.slice(-additions);
         }
         shifted.push(last);
         return shifted;
+    }
+
+    function currentYear() {
+        return new Date().getFullYear();
     }
 
     async function runScan(db, username, forceFullScan, savedCache, revision) {
@@ -2494,7 +2544,26 @@
 
         const fullScan = forceFullScan || progress?.fromYear === null;
         const cache = fullScan ? null : savedCache;
-        const savedPages = progress ? await loadCheckpoints(db) : new Map();
+        const checkpoints = previous ? await loadCheckpoints(db) : new Map();
+        const savedPages = progress ? checkpoints : new Map();
+        // Preserve dated observations before realigning or replacing any pages.
+        // This state survives another interruption, independently of page order.
+        const priorVisits = (previous && await readState(db, 'priorVisits')) || new Map();
+        const scanYear = currentYear();
+        let changed = false;
+        for (const [key, page] of checkpoints) {
+            if (page.format !== SCAN_FORMAT || JSON.parse(key)[0] !== 'readings') continue;
+            for (const row of page.items) {
+                if (row.year >= scanYear || String(row.id).startsWith('missing-')) continue;
+                const token = row.year + ':' + row.id;
+                if ((priorVisits.get(token)?.visits || 0) >= row.visits) continue;
+                priorVisits.set(token, row);
+                changed = true;
+            }
+        }
+        if (changed) {
+            revision = await commitScan(db, revision, state => state.put(priorVisits, 'priorVisits'));
+        }
         // Old checkpoints stored work signatures on listing rows only. Recover
         // them so an upgrade can reuse verified detail pages during a long scan.
         for (const [token, page] of savedPages) {
@@ -2506,7 +2575,7 @@
         }
         if (!progress) {
             progress = {
-                year: new Date().getFullYear(),
+                year: scanYear,
                 fromYear: cache?.year ?? null,
                 label: 'Starting scan',
                 savedAt: Date.now()
@@ -2526,9 +2595,9 @@
 
         async function request(label, percent, url, parse, recheck = false) {
             if (completedUser) {
-                document.getElementById('journey-sync-step').textContent = label;
+                document.getElementById('journey-sync-step').textContent = label + ' · ' + scanNotice;
             }
-            updateProgress(label, '自动保存进度 · Progress saves automatically', percent);
+            updateProgress(label, '进度会自动保存。' + scanNotice, percent);
             const wait = CONFIG.REQUEST_DELAY - (Date.now() - lastRequest);
             if (wait > 0) await sleep(wait);
             lastRequest = Date.now();
@@ -2555,6 +2624,7 @@
         }
 
         const profile = location.origin + '/users/' + encodeURIComponent(username);
+        const scanNotice = '扫描期间请暂停浏览 AO3，继续浏览可能导致统计不准确。';
         const pageCounts = {};
         let inboxTotal = 0;
         let historyDisabled = false;
@@ -2569,7 +2639,7 @@
                         return { disabled: true };
                     }
                     return parseListPage(doc, section, page, parse);
-                }, recheck);
+                }, recheck || (section === 'inbox' && progress.rebuildInbox));
 
             // Probe both ends of a saved run. A new prefix shifts every page boundary.
             // Reuse the interior only when the shifted rows still match at the far end.
@@ -2640,6 +2710,12 @@
                 const key = [section, 1];
                 await save(key, label(1), first, savedPages.has(JSON.stringify(key)));
             }
+            const seenInbox = section === 'inbox' ? new Set() : null;
+            function inboxChanged() {
+                const error = new Error('扫描期间收件箱分页发生变化，已暂停更新。请重新打开报告重试。');
+                error.name = 'InboxChanged';
+                throw error;
+            }
             let rawCount = 0;
             let tailProbe;
             for (let page = 1; page <= total; page++) {
@@ -2653,6 +2729,18 @@
                 } else {
                     result = page === total && tailProbe ? tailProbe : await read(page);
                     await save([section, page], label(page), result);
+                }
+                if (seenInbox) {
+                    if (result.total !== first.total ||
+                        (result.inboxTotal != null && first.inboxTotal != null &&
+                         result.inboxTotal !== first.inboxTotal)) inboxChanged();
+                    const ids = result.inboxIds || result.items.map(item => item.id);
+                    const unique = new Set(ids);
+                    if (first.inboxTotal != null && unique.size !== ids.length) inboxChanged();
+                    for (const id of unique) {
+                        if (seenInbox.has(id)) inboxChanged();
+                        seenInbox.add(id);
+                    }
                 }
                 if (!resume || page >= saved.length) total = Math.max(total, result.total);
                 pageCounts[section] = total;
@@ -2680,9 +2768,7 @@
                 }
             }
             if (section === 'inbox') {
-                if (first.inboxTotal != null && first.inboxTotal !== rawCount) {
-                    throw new Error('扫描期间收件箱数量发生变化，请重新打开报告核对。');
-                }
+                if (first.inboxTotal != null && first.inboxTotal !== rawCount) inboxChanged();
                 inboxTotal = rawCount;
             }
         }
@@ -2711,16 +2797,40 @@
         }
 
         const compatible = cache?.format === SCAN_FORMAT;
-        // 1.0.5 recorded the true page count but stopped after 100 pages.
-        // A truncated snapshot cannot supply the missing tail, even if the head matches.
-        const completeInbox = compatible && cache.inboxTotal != null && cache.inboxComplete;
-        const inbox = feedMerger(completeInbox ? cache.comments : null);
+        // Older snapshots may have counted duplicate inbox rows as complete.
+        const completeInbox = compatible && cache.inboxComplete && cache.inboxTotal != null &&
+            (cache.inboxVerified || cache.inboxTotal === cache.comments.size);
+        let inbox = feedMerger(completeInbox && !progress.rebuildInbox ? cache.comments : null);
         if (works.size) {
-            await scanPages('inbox', 20, 45, doc => readComments(doc, username),
-                inbox.add, completeInbox ? inbox.reuseTail : null);
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    await scanPages('inbox', 20, 45, doc => readComments(doc, username),
+                        inbox.add, completeInbox && !progress.rebuildInbox ? inbox.reuseTail : null);
+                    break;
+                } catch (error) {
+                    if (error.name !== 'InboxChanged') throw error;
+                    // Invalidate only inbox checkpoints. A second inconsistency
+                    // pauses the update and leaves the last complete report intact.
+                    progress.rebuildInbox = true;
+                    revision = await commitScan(db, revision, (state, pages) => {
+                        pages.delete(IDBKeyRange.bound(['inbox', 1], ['inbox', Number.MAX_SAFE_INTEGER]));
+                        state.put(progress, 'progress');
+                    });
+                    if (attempt) throw error;
+                    for (const key of savedPages.keys()) {
+                        if (JSON.parse(key)[0] === 'inbox') savedPages.delete(key);
+                    }
+                    inbox = feedMerger(null);
+                }
+            }
         }
         const history = feedMerger(compatible && !progress.rebuildHistory ? cache.readings : null);
-        await scanPages('readings', 45, 98, readHistory, history.add, history.reuseTail,
+        const identities = readingIdentities(savedCache, priorVisits);
+        function consumeReading(row) {
+            identities.track(row);
+            history.add(identities.resolve(row));
+        }
+        await scanPages('readings', 45, 98, readHistory, consumeReading, history.reuseTail,
             async (pageSize, total) => {
                 // Stop at the overlap without fetching unchanged middle or last pages.
                 if (pageSize && Math.ceil(history.items.size / pageSize) === total) return;
@@ -2740,20 +2850,21 @@
             ? savedCache.readings : history.items;
         const snapshot = {
             format: SCAN_FORMAT,
-            year: progress.year,
+            year: currentYear(),
             savedAt: Date.now(),
             pageCounts,
             works,
             inboxComplete: true,
+            inboxVerified: true,
             inboxTotal,
             historyDisabled,
             comments: inbox.items,
-            readings,
-            readingArchive: buildReadingArchive(username, savedCache, readings)
+            ...buildReadingArchive(username, savedCache, readings, priorVisits, identities)
         };
         await commitScan(db, revision, (state, pages) => {
             state.put(snapshot, 'cache');
             state.delete('progress');
+            state.delete('priorVisits');
             pages.clear();
         });
         return snapshot;
@@ -2786,7 +2897,9 @@
             (section !== 'inbox' && items.length !== rows.length)) {
             throw new Error('Unexpected ' + section + ' page ' + page + '. Previous report kept. Reopen to retry.');
         }
-        return { total, items, rowCount: rows.length, inboxTotal, format: SCAN_FORMAT };
+        // Include even the IDs of replies that are excluded from report totals.
+        const inboxIds = section === 'inbox' ? Array.from(rows, inboxRowId).filter(Boolean) : undefined;
+        return { total, items, rowCount: rows.length, inboxTotal, inboxIds, format: SCAN_FORMAT };
     }
 
     function readListings(doc) {
@@ -2988,6 +3101,11 @@
         return date.getFullYear();
     }
 
+    function inboxRowId(item) {
+        return item.id.match(/^(?:feedback_)?comment_(\d+)$/)?.[1]
+            || item.querySelector('a[href*="/comments/"]')?.getAttribute('href').match(/\/comments\/(\d+)/)?.[1];
+    }
+
     function readComments(doc, myUsername) {
         const comments = [];
         for (const item of doc.querySelectorAll('#main li.comment, #main #inbox-form li[role="article"], #main li[id^="feedback_comment_"]')) {
@@ -3003,8 +3121,7 @@
             const login = author?.getAttribute('href').match(/\/users\/([^/?#]+)/)?.[1];
             if (login?.toLowerCase() === myUsername.toLowerCase()) continue;
             const year = commentYear(item.querySelector('.posted.datetime, .datetime, time[datetime]'));
-            const id = item.id.match(/^(?:feedback_)?comment_(\d+)$/)?.[1]
-                || item.querySelector('a[href*="/comments/"]')?.getAttribute('href').match(/\/comments\/(\d+)/)?.[1];
+            const id = inboxRowId(item);
             if (!year || !id) throw new Error('Unrecognized inbox comment. Check the inbox and retry.');
             // Count guests in the total without conflating anonymous identities in rankings.
             comments.push({ id, workId, year, commenterName: author?.textContent.trim() || null });
@@ -3040,6 +3157,7 @@
             const visits = viewed.match(/Visited\s+([\d,]+)\s+time/i);
             const tags = selector => Array.from(item.querySelectorAll(selector), a => a.textContent.trim());
             readings.push({
+                readingId,
                 id: workId || (readingId ? 'reading-' + readingId : 'missing-' + year + '-' + page + '-' + index),
                 year,
                 title: link?.textContent.trim() || 'Unknown Work',
