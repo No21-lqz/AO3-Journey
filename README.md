@@ -78,9 +78,13 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
 
 **阅读历史抽查**　复用旧记录前会抽查剩余部分的中间页和末页，最多多请求两页。发现不一致时会保留上次报告。点击「刷新」可完整重扫，也可以重新打开并续扫，继续核对阅读历史。未抽中的页面仍可能有遗漏。
 
-**Upgrading to 1.0.6** — The first inbox scan covers every page, then later updates use the saved list. If 1.0.5 already scanned your whole inbox, you can keep that cache. If it stopped at the old 100-page limit, Journey scans the full inbox once. This can take longer on large accounts and can be resumed. Upgrades from earlier than 1.0.5 also re-read history and inbox pages to recover ratings and work links. It can reuse unchanged work details. The previous cache remains stored until the new scan succeeds. On resume, Journey checks the first and last saved pages. If the page boundaries no longer match, it rechecks the affected list. Unrecognized pages pause the scan.
+**Upgrading to 1.0.7** — Journey reads your inbox once to save the total number of entries, including those excluded from the report. You can resume this scan after an interruption. Later updates check that total against new entries before reusing older comments. If the heading omits the total, Journey checks the last page. Upgrades from before 1.0.5 also recheck reading history.
 
-**升级到 1.0.6** 后，首次扫描会读取全部收件箱页面，后续增量更新。1.0.5 已完整扫描的收件箱可以复用，曾受 100 页限制的收件箱会重新完整扫描一次。评论较多时可能需要更长时间，可以中断后续扫。从 1.0.5 之前的版本升级，还会重新读取阅读历史。新扫描成功前会保留原缓存。续扫时会核对首页和中断处的分页，无法确认衔接时会重读对应列表。遇到无法识别的页面会暂停并保留进度。
+**升级到 1.0.7** 后，首次扫描会核对整个收件箱并保存原始条数，包括未计入报告的记录。中断后可以续扫。后续更新会结合新增记录和收件箱总数，判断能否复用旧评论。标题没有总数时会检查末页。从 1.0.5 之前的版本升级还会重新核对阅读历史。
+
+**If several pages shrink to one**, Journey checks again before saving. If only one nonempty page remains, check the list on AO3, then choose **Refresh** and confirm the change. When History is off, you can still view and export your creator report. Previously saved reading data stays in this browser and is hidden from the updated report.
+
+**列表突然从多页变成一页时**，Journey 会再次检查。如果仍然只有一页且含有记录，请先在 AO3 核对列表，再点击「刷新」并确认。关闭 History 后仍可查看和导出创作报告。以前保存的阅读记录会保留在当前浏览器中，更新后的报告会隐藏这些记录。
 
 ### How counts work | 统计口径
 
@@ -149,7 +153,7 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
    - Click the floating **"📊 My AO3 Journey"** button (bottom-right corner)
 
 3. **Confirm Adult Content Warning**
-   - The script needs to access your reading history which may include adult-rated works
+   - If History is enabled, your reading report may include adult-rated works
    - Click **"Yes, Continue"** to proceed
 
 4. **Check scan progress**
@@ -168,7 +172,7 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
 ## 🔧 Requirements | 要求
 
 - **AO3 Account**: Must be logged in
-- **History Enabled**: Go to My Dashboard → Preferences → Misc → Turn on History
+- **For reading reports** — Enable History under My Dashboard → Preferences → Misc → Turn on History
 - **Browser**: Chrome (with Tampermonkey) or Safari (with Userscripts app)
 
 ---

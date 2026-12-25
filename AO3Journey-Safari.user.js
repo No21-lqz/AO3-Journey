@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.6
+// @version      1.0.7
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -2009,11 +2009,12 @@
     /**
      * Fetch a page and parse it as HTML
      */
-    async function fetchPage(url) {
+    async function fetchPage(url, recheck) {
         debugLog('Fetching:', url);
         try {
             const response = await fetch(url, {
                 credentials: 'include',
+                cache: recheck ? 'no-store' : 'default',
                 headers: { 'Accept': 'text/html' },
                 mode: 'same-origin'
             });
@@ -2022,7 +2023,7 @@
             }
             const text = await response.text();
             const parser = new DOMParser();
-            return parser.parseFromString(text, 'text/html');
+            return { doc: parser.parseFromString(text, 'text/html'), responseUrl: response.url };
         } catch (error) {
             debugLog('❌ Fetch error:', error.message);
             throw error;
@@ -2302,11 +2303,13 @@
         const old = previous?.values();
         let next = old?.next().value;
         let matches = 0;
+        let added = 0;
         let reliable = !!previous;
 
         function add(item) {
             if (items.has(item.id)) return;
             items.set(item.id, item);
+            if (previous && !previous.has(item.id)) added++;
             if (!next) return;
             if (String(item.id).startsWith('missing-')) reliable = false;
             const same = item.id === next.id && item.year === next.year && item.workId === next.workId &&
@@ -2333,7 +2336,11 @@
             return true;
         }
 
-        return { items, add, reuseTail };
+        return {
+            items, add, reuseTail,
+            get added() { return added; },
+            get hasOverlap() { return reliable && !!next && matches >= CONFIG.OVERLAP_COUNT; }
+        };
     }
 
     // Verify the merged order, not old page numbers: new visits can shift every boundary.
@@ -2349,6 +2356,36 @@
             }
         }
         return true;
+    }
+
+    // A failed request or a generic preferences page is not proof that History is off.
+    function historyIsDisabled(doc, responseUrl, profile) {
+        const preferences = profile + '/preferences';
+        const redirected = responseUrl && responseUrl.split(/[?#]/)[0].replace(/\/$/, '') === preferences;
+        const checkbox = doc.querySelector('#main input[type="checkbox"][name="preference[history_enabled]"], #main input#preference_history_enabled[type="checkbox"]');
+        const heading = doc.querySelector('#main h2.heading')?.textContent.trim();
+        const notice = doc.querySelector('.flash.notice, #main .notice')?.textContent || '';
+        if (doc.querySelector('#main .error, .flash.error')) return false;
+        if (checkbox && redirected) return !checkbox.checked;
+        return !checkbox?.checked && (redirected || /^Preferences$/i.test(heading)) &&
+            /\b(?:reading )?history (?:is )?disabled\b/i.test(notice);
+    }
+
+    // Pages before the last checkpoint can move together when new rows arrive.
+    // Persist the new boundaries as one revision, so another interruption cannot
+    // leave a mix of old prefix pages and newly downloaded suffix pages.
+    function shiftCheckpoints(saved, first, last, additions) {
+        const size = first.items.length;
+        const shifted = [first];
+        let carry = saved[0].items.slice(-additions);
+        for (let i = 1; i < saved.length - 1; i++) {
+            const page = saved[i];
+            if (page.items.length !== size || (page.rowCount ?? size) !== size) return null;
+            shifted.push({ ...page, total: first.total, inboxTotal: first.inboxTotal, items: carry.concat(page.items.slice(0, -additions)) });
+            carry = page.items.slice(-additions);
+        }
+        shifted.push(last);
+        return shifted;
     }
 
     async function runScan(db, username, forceFullScan, savedCache, revision) {
@@ -2394,7 +2431,7 @@
             throw new Error('Missing base cache. Choose a new scan when reopening Journey.');
         }
 
-        async function request(label, percent, url, parse) {
+        async function request(label, percent, url, parse, recheck = false) {
             if (completedUser) {
                 document.getElementById('journey-sync-step').textContent = label;
             }
@@ -2402,14 +2439,14 @@
             const wait = CONFIG.REQUEST_DELAY - (Date.now() - lastRequest);
             if (wait > 0) await sleep(wait);
             lastRequest = Date.now();
-            const doc = await fetchPage(url);
+            const { doc, responseUrl } = await fetchPage(url, recheck);
             const greeting = doc.querySelector('#greeting')?.textContent.match(/Hi,\s*([\w-]+)/i);
             const loggedOut = !greeting && doc.querySelector('form#new_user');
             if (loggedOut || (greeting && greeting[1] !== username) || !doc.querySelector('#main')) {
                 throw new Error('Check your AO3 login and try again.');
             }
 
-            return parse(doc);
+            return parse(doc, responseUrl);
         }
 
         async function save(key, label, result, resetSection = false) {
@@ -2426,23 +2463,48 @@
 
         const profile = location.origin + '/users/' + encodeURIComponent(username);
         const pageCounts = {};
+        let inboxTotal = 0;
+        let historyDisabled = false;
         const sectionNames = { works: '作品列表', inbox: '收件箱', readings: '阅读历史' };
         async function scanPages(section, start, end, parse, consume, reuseTail, verifyTail) {
             let total = 1;
             const label = page => '正在扫描' + sectionNames[section] + ' · 第 ' + page + ' 页';
-            const read = page => request(label(page), start + (end - start) * (page - 1) / total,
+            const read = (page, recheck = false) => request(label(page), start + (end - start) * (page - 1) / total,
                 profile + '/' + section + '?page=' + page,
-                doc => parseListPage(doc, section, page, parse));
+                (doc, responseUrl) => {
+                    if (section === 'readings' && page === 1 && historyIsDisabled(doc, responseUrl, profile)) {
+                        return { disabled: true };
+                    }
+                    return parseListPage(doc, section, page, parse);
+                }, recheck);
 
             // Probe both ends of a saved run. A new prefix shifts every page boundary.
             // Reuse the interior only when the shifted rows still match at the far end.
-            const saved = [];
+            let saved = [];
             for (let page = 1; ; page++) {
                 const result = savedPages.get(JSON.stringify([section, page]));
                 if (result?.format !== SCAN_FORMAT) break;
                 saved.push(result);
             }
-            const first = await read(1);
+            let first = await read(1);
+            const priorPages = Math.max(savedCache?.pageCounts?.[section] || 0, saved[0]?.total || 0);
+            // A truncated response can still contain a perfectly valid first page.
+            // Verify a collapse without the HTTP cache, before replacing any checkpoints.
+            if (first.total === 1 && (priorPages > 1 || first.inboxTotal > first.rowCount)) {
+                const checked = await read(1, true);
+                if (checked.total === 1 &&
+                    (checked.inboxTotal > checked.rowCount || first.rowCount !== checked.rowCount ||
+                     JSON.stringify(first.items) !== JSON.stringify(checked.items) ||
+                     (checked.rowCount > 0 && (!forceFullScan || !confirm('两次检查后都只有一页。确认列表确实缩短，允许替换原有多页记录吗？'))))) {
+                    throw new Error('分页信息异常，已保留上次报告。请核对 AO3 页面后点击「刷新」。');
+                }
+                first = checked;
+            }
+            if (first.disabled) {
+                historyDisabled = true;
+                pageCounts.readings = savedCache?.pageCounts?.readings || 0;
+                return;
+            }
             total = first.total;
             let resume = false;
             let last;
@@ -2463,12 +2525,30 @@
                 }
             }
 
+            if (resume && section === 'inbox' && (first.inboxTotal != null || saved[0].inboxTotal != null)) {
+                // A changed inbox can contain deletions or filtered-out comments.
+                resume = saved[0].inboxTotal != null && first.inboxTotal === saved[0].inboxTotal + additions;
+            }
+            if (resume && additions) {
+                const shifted = first.rowCount === first.items.length && saved[0].rowCount === first.rowCount
+                    ? shiftCheckpoints(saved, first, last, additions) : null;
+                if (shifted) {
+                    revision = await commitScan(db, revision, (_, pages) => {
+                        shifted.forEach((row, i) => pages.put(row, [section, i + 1]));
+                    });
+                    saved = shifted;
+                } else {
+                    resume = false;
+                }
+            }
             // On mismatch discard only this section's stale pages. The previous
             // complete report and individually saved work details remain intact.
             if (!resume) {
                 const key = [section, 1];
                 await save(key, label(1), first, savedPages.has(JSON.stringify(key)));
             }
+            let rawCount = 0;
+            let tailProbe;
             for (let page = 1; page <= total; page++) {
                 let result;
                 if (page === 1) {
@@ -2478,23 +2558,39 @@
                 } else if (resume && page === saved.length) {
                     result = last;
                 } else {
-                    result = await read(page);
+                    result = page === total && tailProbe ? tailProbe : await read(page);
                     await save([section, page], label(page), result);
                 }
                 if (!resume || page >= saved.length) total = Math.max(total, result.total);
                 pageCounts[section] = total;
                 for (const item of result.items) consume(item);
-                if (resume && page === 1 && additions) {
-                    // The newly pushed-off rows precede the saved second page.
-                    for (const item of saved[0].items.slice(-additions)) consume(item);
-                }
+                rawCount += result.rowCount ?? result.items.length;
 
-                // A smaller list can indicate deletions. Never merge a shortened feed.
+                // Compare the raw inbox count, not the filtered number of comments
+                // on our own works. A deletion need not change the number of pages.
                 const previousTotal = cache?.pageCounts?.[section];
-                if (page < total && previousTotal && total >= previousTotal && reuseTail?.()) {
-                    if (verifyTail) await verifyTail(first.items.length, page, total, read);
-                    break;
+                if (!reuseTail || page >= total || !previousTotal || total < previousTotal) continue;
+                if (section === 'inbox') {
+                    if (!inbox.hasOverlap || rawCount !== inbox.items.size) continue;
+                    let expected = first.inboxTotal;
+                    if (expected == null) {
+                        // Some layouts omit the total. Probe the end once instead.
+                        if (!tailProbe) tailProbe = await read(total);
+                        expected = (total - 1) * first.rowCount + tailProbe.rowCount;
+                    }
+                    if (expected !== cache.inboxTotal + inbox.added) continue;
+                    inboxTotal = expected;
                 }
+                if (reuseTail()) {
+                    if (verifyTail) await verifyTail(first.items.length, page, total, read);
+                    return;
+                }
+            }
+            if (section === 'inbox') {
+                if (first.inboxTotal != null && first.inboxTotal !== rawCount) {
+                    throw new Error('扫描期间收件箱数量发生变化，请重新打开报告核对。');
+                }
+                inboxTotal = rawCount;
             }
         }
 
@@ -2524,11 +2620,11 @@
         const compatible = cache?.format === SCAN_FORMAT;
         // 1.0.5 recorded the true page count but stopped after 100 pages.
         // A truncated snapshot cannot supply the missing tail, even if the head matches.
-        const completeInbox = compatible && (cache.inboxComplete || cache.pageCounts?.inbox <= 100);
+        const completeInbox = compatible && cache.inboxTotal != null && cache.inboxComplete;
         const inbox = feedMerger(completeInbox ? cache.comments : null);
         if (works.size) {
             await scanPages('inbox', 20, 45, doc => readComments(doc, username),
-                inbox.add, inbox.reuseTail);
+                inbox.add, completeInbox ? inbox.reuseTail : null);
         }
         const history = feedMerger(compatible && !progress.rebuildHistory ? cache.readings : null);
         await scanPages('readings', 45, 98, readHistory, history.add, history.reuseTail,
@@ -2552,8 +2648,11 @@
             pageCounts,
             works,
             inboxComplete: true,
+            inboxTotal,
+            historyDisabled,
             comments: inbox.items,
-            readings: history.items
+            // Keep the previous records privately cached, but hide them while History is off.
+            readings: historyDisabled && savedCache?.format === SCAN_FORMAT ? savedCache.readings : history.items
         };
         await commitScan(db, revision, (state, pages) => {
             state.put(snapshot, 'cache');
@@ -2581,14 +2680,16 @@
                 !main.querySelector('ol.reading.index'),
             inbox: /My Inbox\s*\(0 comments?\b/i.test(heading)
         }[section];
+        const count = section === 'inbox' && heading.match(/My Inbox\s*\(\s*([\d,]+)\s+comments?\b/i);
+        const inboxTotal = count ? Number(count[1].replace(/,/g, '')) : null;
         const items = parse(doc, page);
         if (doc.querySelector('#main .error, .flash.error') ||
-            (current && parseInt(current.textContent, 10) !== page) ||
+            total < page || (current && parseInt(current.textContent, 10) !== page) ||
             (!rows.length && !(empty && page === 1 && total === 1)) ||
             (section !== 'inbox' && items.length !== rows.length)) {
             throw new Error('Unexpected ' + section + ' page ' + page + '. Previous report kept. Reopen to retry.');
         }
-        return { total, items, format: SCAN_FORMAT };
+        return { total, items, rowCount: rows.length, inboxTotal, format: SCAN_FORMAT };
     }
 
     function readListings(doc) {
@@ -2833,8 +2934,12 @@
             const link = item.querySelector('h4.heading a[href*="/works/"]');
             const workId = link?.getAttribute('href').match(/\/works\/(\d+)/)?.[1]
                 || item.id.match(/^work_(\d+)$/)?.[1];
-            const readingId = item.querySelector('a[href*="/readings/"]')
-                ?.getAttribute('href').match(/\/readings\/(\d+)/)?.[1];
+            // Deleted works retain a reading ID in AO3's removal form. Never
+            // submit the form or use its page number as part of the identity.
+            const form = item.querySelector('form[action*="/readings/"]');
+            const readingId = form?.getAttribute('action').match(/\/readings\/(\d+)/)?.[1]
+                || item.querySelector('input[type="hidden"][name="reading"]')?.value.match(/^\d+$/)?.[0]
+                || item.querySelector('a[href*="/readings/"]')?.getAttribute('href').match(/\/readings\/(\d+)/)?.[1];
             const visits = viewed.match(/Visited\s+([\d,]+)\s+time/i);
             const tags = selector => Array.from(item.querySelectorAll(selector), a => a.textContent.trim());
             readings.push({
@@ -2899,7 +3004,9 @@
                 if (commenterName) addToCounter(creator.commenters, commenterName);
             }
         }
-        for (const reading of snapshot.readings.values()) addReading(reading);
+        if (!snapshot.historyDisabled) {
+            for (const reading of snapshot.readings.values()) addReading(reading);
+        }
 
         if (CONFIG.DEBUG_MODE) {
             window.ao3JourneyData = yearlyStats;
@@ -2976,7 +3083,9 @@
             while (exportBtn.disabled) await sleep(100);
             if (getLoggedInUsername() !== username) throw new Error('AO3 account changed. Reopen Journey.');
             displaySnapshot(snapshot, username);
-            status.textContent = '已更新 · ' + savedTime(snapshot);
+            status.textContent = snapshot.historyDisabled
+                ? '阅读历史已关闭，仅显示创作数据。可在 Preferences 中开启 History。'
+                : '已更新 · ' + savedTime(snapshot);
         } catch (error) {
             console.error('[AO3 Journey] Scan paused:', error);
             if (error.name === 'HistoryMismatch') {
@@ -3255,7 +3364,7 @@
         `;
         
         // Determine if we need 2 pages
-        const hasTwoPages = hasCreatorData;
+        const hasTwoPages = hasCreatorData && r.fics > 0;
         
         return `
             <div class="annual-report-view" data-year="annual-${year}">

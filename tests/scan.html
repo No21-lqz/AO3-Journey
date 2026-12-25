@@ -39,11 +39,16 @@ async function run(script) {
     const pages = {};
     let calls = [];
     window.confirm = () => true;
+    let redirected = false;
     window.fetch = async url => {
         const key = url.replace(location.origin + '/users/' + user + '/', '').replace(location.origin, '');
         calls.push(key);
         if (!(key in pages)) throw new Error('Simulated interruption at ' + key);
-        return new Response(greeting.outerHTML + '<div id="main">' + pages[key] + '</div>');
+        const response = new Response(greeting.outerHTML + '<div id="main">' + pages[key] + '</div>');
+        if (redirected && key === 'readings?page=1') {
+            Object.defineProperty(response, 'url', { value: location.origin + '/users/' + user + '/preferences' });
+        }
+        return response;
     };
     // Run the same IIFE, replacing only network delay and external assets, and exposing test hooks.
     const loader = document.createElement('script');
@@ -122,7 +127,31 @@ async function run(script) {
         await scan();
         check((await state('cache')).readings.size === 10 && await state('progress'), 'cache protection');
         pages['readings?page=1'] = reading(11, 'mature', 3) + reading(12, 'explicit', 4) + reading(13, 'notrated', 12);
-        check((await scan())[2026].reader.matureClicks === 7, 'strict ratings');
+        // Simulate a legitimate multi-page to single-page change.
+        await scan();
+        check((await state('cache')).readings.size === 10 && await state('progress') &&
+            calls.filter(key => key === 'readings?page=1').length === 2, 'missing pagination keeps the cache');
+        check((await scan(true))[2026].reader.matureClicks === 7, 'strict ratings');
+        const inboxPages = ids => {
+            const count = Math.ceil(ids.length / 10);
+            for (let page = 1; page <= count; page++) {
+                pages['inbox?page=' + page] = '<h2 class="heading">My Inbox (' + ids.length + ' comments, 0 unread)</h2>' +
+                    '<ol class="pagination"><li><a>' + count + '</a></li></ol>' +
+                    ids.slice(10 * (page - 1), 10 * page).map(id => comment(id, 1, 'Reader', '1 Jan 2026')).join('');
+            }
+        };
+        const comments = Array.from({ length: 57 }, (_, i) => i + 1);
+        inboxPages(comments);
+        check((await scan(true))[2026].creator.comments === 57, 'inbox baseline');
+        comments.splice(42, 1);
+        inboxPages(comments);
+        check((await scan())[2026].creator.comments === 56 && !(await state('cache')).comments.has('43'),
+            'deleted comment on page five without a page count change');
+        comments.unshift(58);
+        inboxPages(comments);
+        check((await scan())[2026].creator.comments === 57 && !calls.includes('inbox?page=2'),
+            'new comments still permit incremental updates');
+
         // A small insertion shifts all page boundaries without invalidating old records.
         function historyPages(ids) {
             const count = Math.ceil(ids.length / 10);
@@ -150,6 +179,45 @@ async function run(script) {
         await scan();
         check((await state('progress')).rebuildHistory, 'last page deletion');
         check((await scan(true))[2026].reader.fics === 55 && !(await state('progress')), 'manual refresh');
+
+        const many = Array.from({ length: 80 }, (_, i) => 300 + i);
+        historyPages(many);
+        pages['readings?page=8'] = pages['readings?page=8'].replace(reading(372),
+            '<li class="deleted reading"><h4 class="viewed heading">Deleted work, last visited 1 Jan 2026</h4>' +
+            '<form action="/users/' + user + '/readings/909073?page=8"></form></li>');
+        await scan(true);
+        await scan();
+        check((await state('cache')).readings.has('reading-909073') && !calls.includes('readings?page=2'),
+            'deleted work has a stable reading ID');
+        historyPages(many);
+        delete pages['readings?page=5'];
+        await scan(true);
+        many.unshift(299);
+        historyPages(many);
+        delete pages['readings?page=7'];
+        await scan();
+        check(await state('progress') && !calls.includes('readings?page=2'), 'second interruption');
+        historyPages(many);
+        check((await scan())[2026].reader.fics === 81 && !calls.includes('readings?page=2') &&
+            calls.includes('readings?page=7'), 'realigned checkpoints survive two interruptions');
+        const prefs = '<h2 class="heading">Preferences</h2>';
+        pages['readings?page=1'] = prefs;
+        await scan();
+        check(await state('progress') && !(await state('cache')).historyDisabled, 'unexplained redirect pauses');
+        redirected = true;
+        pages['readings?page=1'] = prefs + '<input type="checkbox" name="preference[history_enabled]">';
+        await scan();
+        const disabled = await state('cache');
+        check(disabled.historyDisabled && disabled.readings.size === 81 && !(await state('progress')) &&
+            document.querySelector('.report-section.creator') && !document.querySelector('.report-section.reader'),
+            'creator-only view keeps private reading cache');
+        document.querySelector('#confirm-yes-btn').click();
+        const creatorExport = api.beginExport(document.querySelector('#export-journey'));
+        check(creatorExport.basename === 'AO3-Journey-2026-Creator', 'creator-only export');
+        creatorExport.finish();
+        redirected = false;
+        historyPages(many);
+        check((await scan())[2026].reader.fics === 81, 'history restored when enabled');
 
         // Seed a 1.0.5-style snapshot whose stored page count exceeded the former cap.
         const pagination = '<ol class="pagination"><li><a>102</a></li></ol>';
@@ -182,6 +250,10 @@ async function run(script) {
 
         const q = selector => document.querySelector(selector);
         q('#confirm-yes-btn').click();
+        const carousel = q('.report-carousel');
+        carousel.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 350 }));
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 350 }));
+        check(q('.page-dot.active').dataset.page === '1', 'single click keeps creator card');
         const button = q('#export-journey');
         const capture = api.beginExport(button);
         check(capture.basename === 'AO3-Journey-2026-Creator' && !api.beginExport(button), 'lock first card');
