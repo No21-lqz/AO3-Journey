@@ -3022,7 +3022,7 @@
                         `).join('') : '<div class="empty-state">No works visited</div>'}
                         
                         <div class="subsection-label">${yearIcon('tag', '#15796e')}Top Tropes</div>
-                        ${renderTopItems(r.tags, 5)}
+                        <div class="year-tags">${renderTopItems(r.tags, 5)}</div>
                     </div>
                     ` : ''}
                     

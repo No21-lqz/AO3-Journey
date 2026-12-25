@@ -3017,7 +3017,7 @@
                         `).join('') : '<div class="empty-state">暂无阅读记录</div>'}
                         
                         <div class="subsection-label">${yearIcon('tag', '#15796e')}偏爱的梗</div>
-                        ${renderTopItems(r.tags, 5, v => v.toLocaleString() + ' 篇')}
+                        <div class="year-tags">${renderTopItems(r.tags, 5, v => v.toLocaleString() + ' 篇')}</div>
                     </div>
                     ` : ''}
                     
