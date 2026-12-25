@@ -233,6 +233,11 @@ async function run(script) {
         await scan();
         check((await state('cache')).readings.has('reading-909073') && !calls.includes('readings?page=2'),
             'deleted work has a stable reading ID');
+        // Restore the same work before subsequent tests replace the feed.
+        historyPages(many);
+        pages['readings?page=8'] = pages['readings?page=8'].replace(reading(372),
+            reading(372).replace('</li>', '<form action="/users/' + user + '/readings/909073"></form></li>'));
+        check((await scan(true))[2026].reader.fics === 80, 'restored placeholder is not a second work');
         historyPages(many);
         delete pages['readings?page=5'];
         await scan(true);
@@ -327,10 +332,13 @@ async function run(script) {
 
         // Start from an old IndexedDB snapshot and a title-keyed v1.0.0 mobile cache.
         const probe = await state('cache');
-        delete probe.readingArchive;
+        delete probe.readingCutoffs;
         const oldRow = { id: '777', year: 2025, title: 'Same title', url: '/works/777', visits: 3,
             mature: true, words: 80, author: 'Old author', tags: [], fandoms: [], relationships: [] };
         probe.readings = new Map([['777', oldRow]]);
+        // A 1.0.9 cache hid this entry only while the scan year was 2025.
+        probe.year = 2025;
+        probe.readingArchive = new Map([['766', [{ ...oldRow, id: '766' }]]]);
         const seed = await api.openScanDatabase(user);
         await new Promise((resolve, reject) => {
             const tx = seed.transaction('state', 'readwrite');
@@ -367,6 +375,7 @@ async function run(script) {
         const split = await scan();
         check((await state('cache')).legacyVisitsImported, 'migration retries after storage returns');
         const visits = (stats, year, id) => stats[year]?.reader.workVisits[id]?.visits || 0;
+        check(!visits(split, 2025, 766), 'upgrade preserves an earlier removal after New Year');
         check(visits(split, 2025, 777) === 3 && visits(split, 2026, 777) === 1 &&
             split[2025].reader.authors['Old author'].visits === 3, '3 to 4 on a full check after upgrade');
         check(visits(split, 2024, 778) === 1 && visits(split, 2025, 778) === 2 &&
@@ -435,6 +444,64 @@ async function run(script) {
         const restored = await scan(true);
         check(visits(restored, 2026, 910) === 4 && visits(restored, 2027, 910) === 1 &&
             !visits(restored, 2026, 'reading-9109'), 'work returns with a single extra visit');
+
+        // A missing row and an author deletion affect the same report differently.
+        const feed = 'readings?page=1';
+        const dated = (id, year, n) => reading(id, 'mature', n).replace('Jan 2026', 'Jan ' + year)
+            .replace('</li>', '<form action="/users/' + user + '/readings/' + (id + 10000) + '"></form></li>');
+        const deleted = (id, year) => '<li class="deleted reading"><h4 class="viewed heading">' +
+            'Deleted work, last visited 1 Jan ' + year + '</h4><form action="/users/' + user +
+            '/readings/' + (id + 10000) + '"></form></li>';
+        const blank = '<h2 class="heading">History</h2><h3 class="landmark">List of History Items</h3>';
+        window.mockYear = 2028;
+        pages[feed] = dated(931, 2028, 3);
+        await scan(true);
+        window.mockYear = 2029;
+        pages[feed] = dated(931, 2029, 5) + dated(932, 2029, 4);
+        const both = await scan();
+        check(visits(both, 2028, 931) === 3 && visits(both, 2029, 931) === 2, 'yearly baseline');
+        const intact = (await state('cache')).savedAt;
+        once = { key: feed, body: dated(932, 2029, 4) };
+        await scan();
+        check((await state('cache')).savedAt === intact && await state('progress'),
+            'a transient omission never commits a removal');
+        check(visits(await scan(), 2029, 931) === 2, 'stable after retry');
+        redirected = true;
+        pages[feed] = prefs + '<input type="checkbox" name="preference[history_enabled]">';
+        await scan();
+        check((await state('cache')).historyDisabled && !(await state('cache')).readingCutoffs.has('2029:931'),
+            'disabled History is not a removal');
+        redirected = false;
+        pages[feed] = deleted(932, 2029);
+        const removed = await scan();
+        check(historyCalls() === feed + ',' + feed && visits(removed, 2028, 931) === 3 &&
+            visits(removed, 2029, 931) === 0 && visits(removed, 2029, 932) === 4 &&
+            removed[2029].reader.fics === 1 && removed[2029].reader.words === 100 &&
+            removed[2029].reader.matureClicks === 4, 'hide only current visits and retain deleted work');
+        check(visits(await scan(), 2029, 932) === 4 && historyCalls() === feed, 'no routine verification overhead');
+        pages[feed] = blank;
+        check(visits(await scan(true), 2029, 932) === 4, 'keep known data after a deleted placeholder disappears');
+        window.mockYear = 2030;
+        for (const force of [false, true]) {
+            const nextYear = await scan(force);
+            check(visits(nextYear, 2028, 931) === 3 && visits(nextYear, 2029, 931) === 0 &&
+                visits(nextYear, 2029, 932) === 4 && nextYear[2029].reader.fics === 1,
+                'removed visits stay hidden across rollover and full check');
+        }
+        // Recovery of a temporarily missing batch must not suppress live
+        // entries forever or restore other works that are still absent.
+        pages[feed] = dated(933, 2030, 2) + dated(934, 2030, 3);
+        await scan();
+        pages[feed] = blank;
+        await scan();
+        pages[feed] = dated(933, 2030, 2) + deleted(934, 2030);
+        const recovered = await scan(true);
+        check(visits(recovered, 2030, 933) === 2 && visits(recovered, 2030, 934) === 3 &&
+            visits(recovered, 2029, 931) === 0, 'recovered batch and matching Deleted Work');
+        pages[feed] = dated(931, 2030, 6);
+        const again = await scan();
+        check(visits(again, 2030, 931) === 1 && visits(again, 2029, 931) === 0 &&
+            visits(again, 2028, 931) === 3, 'only new visits after removal count');
     } finally {
         indexedDB.deleteDatabase('ao3-journey-v1-' + user);
     }

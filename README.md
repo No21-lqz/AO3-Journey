@@ -80,6 +80,20 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
 
 **刷新与完整核对**　打开报告或点击「刷新」时，脚本从最新的阅读记录开始，连续匹配 8 条且分页一致后就停止读取旧页。首次建库、分页异常、无法可靠匹配时可能需要读取更多页面。旧页的删改可能不会立即显示，需要时可点「完整核对」。两种操作都会保留往年阅读次数。
 
+**History removals and Deleted Work in 1.0.10**
+
+- If a work disappears from History, Journey rechecks the affected pages before excluding that year's visits. Earlier years stay intact. For example, if you visited a work three times in 2025 and twice in 2026, removing it in 2026 leaves three visits in 2025 and none in 2026. The two visits stay excluded after New Year.
+- AO3 does not supply the removal date. Journey uses the year it confirms the absence. If an older entry still appears after an incremental refresh, use **Full check**. If the pages disagree, the saved report stays in place. If the same work, year and visit count return in History, Journey restores the entry. Turning off History hides the report's reading section without marking works as removed.
+- A **Deleted Work** entry keeps its known visits, words, rating and tags when its reading ID matches a saved work. Journey retains those details even if the placeholder later disappears. It cannot reconstruct details it never saw.
+- These rules change report totals. The browser still stores the local archive and visit counts used to calculate future differences.
+
+**1.0.10 阅读历史移除与作者删文**
+
+- 从 History 移除作品后，Journey 会复查相关页面，只从确认移除当年的报告中扣除这篇作品。比如 2025 年读过 3 次，2026 年又读了 2 次并移除，2025 年保留 3 次，2026 年不再计入这篇作品。跨年后这 2 次也不会重新出现。
+- AO3 未提供移除日期，脚本按确认记录消失的年份处理。如果普通刷新没有发现旧页上的变化，请点「完整核对」。复查结果不一致时保留上次报告。如果同一作品在 History 中重新出现且年份、次数与原记录一致，脚本会恢复这条记录。关闭 History 只隐藏阅读报告，不会标记移除。
+- 作者删文后，标为 **Deleted Work** 的记录仍会保留。通过阅读记录 ID 匹配到原作品时，已保存的访问次数、字数、分级和标签会保留，即使占位条目随后消失也一样。脚本无法还原从未记录过的信息。
+- 从报告中移除作品后，浏览器仍会保留本地存档和累计次数，用于后续计算。
+
 **New in 1.0.9**
 
 - When a scan crosses New Year, Journey preserves the previous years’ visit counts from completed pages before it replaces any checkpoints. A second interruption keeps these counts available.

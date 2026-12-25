@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.9
+// @version      1.0.10
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -2354,6 +2354,44 @@
         };
     }
 
+    // Keep author deletions distinct from entries removed from History. Older
+    // builds used a reading-only key when no work link was available.
+    function isDeletedWork(row) {
+        return row.deletedWork || row.id.startsWith('reading-');
+    }
+
+    // A cutoff hides only the visits attributed to the removal year. Keep the
+    // cumulative observation as a baseline so it cannot move into a later year.
+    function readingCutoffs(saved, readings, archive, year) {
+        const cutoffs = new Map(saved?.readingCutoffs);
+        function excludeMissing(feed, entries, observedYear) {
+            if (!entries || !feed) return;
+            for (const [id, years] of entries) {
+                if (feed.has(id)) continue;
+                for (const row of years) {
+                    if (row.year !== observedYear || isDeletedWork(row)) continue;
+                    const key = row.year + ':' + id;
+                    cutoffs.set(key, Math.max(cutoffs.get(key) || 0, row.visits));
+                }
+            }
+        }
+        // v1.0.8/9 hid these rows only until the next January. Capture that
+        // decision before using the new scan's year, even on a first upgrade.
+        if (saved && !saved.readingCutoffs) {
+            excludeMissing(saved.readings, saved.readingArchive, saved.year);
+        }
+        excludeMissing(readings, archive, year);
+        // An identical observation back in the feed contradicts an earlier
+        // omission. A calendar rollover alone never restores an excluded row.
+        if (cutoffs.size) {
+            for (const row of readings.values()) {
+                const key = row.year + ':' + row.id;
+                if (isDeletedWork(row) || cutoffs.get(key) === row.visits) cutoffs.delete(key);
+            }
+        }
+        return cutoffs;
+    }
+
     // AO3 keeps the same removal form when the work link disappears. Only
     // associate a placeholder with an exact reading ID from this account.
     function readingIdentities(saved, pending) {
@@ -2372,7 +2410,8 @@
             if (!work) return row;
             // The placeholder has no visit count. Use the known observation,
             // retaining a strictly earlier baseline if the work has returned.
-            return row.year < work.year ? { ...work, year: row.year, visits: row.visits } : work;
+            if (row.year < work.year) return { ...work, year: row.year, visits: row.visits, deletedWork: true };
+            return { ...work, deletedWork: true };
         }
         return { track, resolve };
     }
@@ -2470,22 +2509,26 @@
     }
 
     function addAnnualReadings(snapshot) {
-        const { readings, readingArchive } = snapshot;
+        const { readings, readingArchive, readingCutoffs } = snapshot;
+        function countVisit(row, previous) {
+            const cutoff = readingCutoffs?.get(row.year + ':' + row.id) || 0;
+            const visits = row.visits - Math.max(previous, cutoff);
+            if (visits > 0) addReading(visits === row.visits ? row : { ...row, visits });
+        }
         function replay(older, live) {
             let total = 0;
             // A counter decrease or a stale response must not create visits.
             const rows = live ? [...older, live].sort((a, b) => a.year - b.year || b.visits - a.visits) : older;
             for (const row of rows) {
-                const visits = row.visits - total;
-                if (visits <= 0) continue;
+                if (row.visits <= total) continue;
+                if (live || row.year < snapshot.year || isDeletedWork(row)) countVisit(row, total);
                 total = row.visits;
-                if (live || row.year < snapshot.year) addReading({ ...row, visits });
             }
         }
         for (const item of readings.values()) {
             const older = readingArchive?.get(item.id);
             if (older) replay(older, item);
-            else addReading(item);
+            else countVisit(item, 0);
         }
         // Keep past years when a work disappears from the current History list.
         if (readingArchive) {
@@ -2529,6 +2572,40 @@
 
     function currentYear() {
         return new Date().getFullYear();
+    }
+
+    // Absence is meaningful only after reaching the end of History. Verify
+    // the pages where a current-year work disappeared, bypassing the HTTP
+    // cache. The normal overlap shortcut never needs a second request.
+    async function verifyMissingReadings(previous, current, pages, read, checkedFirst) {
+        if (!previous?.size || !pages.length) return true;
+        const year = currentYear();
+        const size = pages[0].rowCount || 1;
+        const verify = new Set();
+        let index = 0;
+        for (const [id, row] of previous) {
+            if (row.year === year && !current.has(id) && !isDeletedWork(row) && !id.startsWith('missing-')) {
+                verify.add(Math.min(pages.length, 1 + Math.floor(index / size)));
+            }
+            index++;
+        }
+        if (!verify.size) return true;
+        // A missing suffix can also mean that the pagination itself changed.
+        if (previous.size > pages.length * size) verify.add(1);
+        let count = 0;
+        for (const [i, page] of pages.entries()) {
+            if (page.total !== pages.length || page.rowCount > size ||
+                (i < pages.length - 1 && page.rowCount !== size)) return false;
+            count += page.rowCount;
+        }
+        if (count !== current.size) return false;
+        for (const number of verify) {
+            if (number === 1 && checkedFirst) continue;
+            const check = await read(number, true);
+            if (check.disabled || check.total !== pages.length ||
+                JSON.stringify(check.items) !== JSON.stringify(pages[number - 1].items)) return false;
+        }
+        return true;
     }
 
     async function runScan(db, username, forceFullScan, savedCache, revision) {
@@ -2649,6 +2726,8 @@
                 if (result?.format !== SCAN_FORMAT) break;
                 saved.push(result);
             }
+            const historyPages = section === 'readings' ? [] : null;
+            let checkedFirst = false;
             let first = await read(1);
             const priorPages = Math.max(savedCache?.pageCounts?.[section] || 0, saved[0]?.total || 0);
             // A truncated response can still contain a perfectly valid first page.
@@ -2661,6 +2740,7 @@
                      (checked.rowCount > 0 && (!forceFullScan || !confirm('两次检查后都只有一页。确认列表确实缩短，允许替换原有多页记录吗？'))))) {
                     throw new Error('分页信息异常，已保留上次报告。请核对 AO3 页面后点击「完整核对」。');
                 }
+                checkedFirst = checked.total === 1;
                 first = checked;
             }
             if (first.disabled) {
@@ -2730,6 +2810,7 @@
                     result = page === total && tailProbe ? tailProbe : await read(page);
                     await save([section, page], label(page), result);
                 }
+                if (historyPages) historyPages.push(result);
                 if (seenInbox) {
                     if (result.total !== first.total ||
                         (result.inboxTotal != null && first.inboxTotal != null &&
@@ -2766,6 +2847,16 @@
                     if (verifyTail) await verifyTail(first.items.length, total);
                     return;
                 }
+            }
+            if (historyPages && await verifyMissingReadings(savedCache?.readings, history.items,
+                historyPages, read, checkedFirst) === false) {
+                // The next attempt must not reuse the suspect page boundaries.
+                progress.rebuildHistory = true;
+                revision = await commitScan(db, revision, (state, pages) => {
+                    pages.delete(IDBKeyRange.bound(['readings', 1], ['readings', Number.MAX_SAFE_INTEGER]));
+                    state.put(progress, 'progress');
+                });
+                throw new Error('复查时阅读记录发生变化，已保留上次报告。请重新打开报告重试。');
             }
             if (section === 'inbox') {
                 if (first.inboxTotal != null && first.inboxTotal !== rawCount) inboxChanged();
@@ -2861,6 +2952,7 @@
             comments: inbox.items,
             ...buildReadingArchive(username, savedCache, readings, priorVisits, identities)
         };
+        snapshot.readingCutoffs = readingCutoffs(savedCache, snapshot.readings, snapshot.readingArchive, snapshot.year);
         await commitScan(db, revision, (state, pages) => {
             state.put(snapshot, 'cache');
             state.delete('progress');
@@ -3158,6 +3250,7 @@
             const tags = selector => Array.from(item.querySelectorAll(selector), a => a.textContent.trim());
             readings.push({
                 readingId,
+                ...(item.classList.contains('deleted') ? { deletedWork: true } : {}),
                 id: workId || (readingId ? 'reading-' + readingId : 'missing-' + year + '-' + page + '-' + index),
                 year,
                 title: link?.textContent.trim() || 'Unknown Work',
