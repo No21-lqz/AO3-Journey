@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.10
+// @version      1.0.11
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -26,10 +26,19 @@
         orange: '#f47a35',
         gold: '#e6a126',
         accent: '#a63910',
-        ochre: '#825200',
         ink: '#482c1d',
         muted: '#765538',
         line: '#ebd6a1'
+    };
+
+    // 2026 annual report only. Numbered year summaries keep their own palette.
+    const REPORT = {
+        red: '#990000',
+        gold: '#94600d',
+        frame: '#d8b468',
+        rule: '#dfc185',
+        badgeText: '#ffe7a4',
+        badge: 'linear-gradient(100deg, #870a11, #ac151c, #870a11)'
     };
 
     const SCAN_FORMAT = 2; // Work-linked comments and strict AO3 rating data.
@@ -75,7 +84,7 @@
             colors: {
                 background: THEME.cream,   // Cream background
                 text: THEME.ink,            // Main text color
-                accent: THEME.accent,       // Burnt orange accent
+                accent: REPORT.red,         // AO3 red
                 divider: 'rgba(173, 79, 12, 0.35)', // Divider color
             },
             borderRadius: '12px',    // Section border radius
@@ -195,7 +204,7 @@
         clonedDoc.querySelectorAll('.report-subtitle').forEach(el => {
             el.style.cssText = `
                 font-size: ${cfg.font.subtitle} !important;
-                color: ${THEME.muted} !important;
+                color: ${REPORT.gold} !important;
                 letter-spacing: 6px !important;
                 margin-bottom: 15px !important;
             `;
@@ -206,19 +215,19 @@
             el.style.cssText = `
                 font-size: ${cfg.font.userInfo} !important;
                 padding: 10px 20px !important;
-                background: ${THEME.honey} !important;
-                color: ${THEME.ink} !important;
+                background: ${REPORT.badge} !important;
+                color: ${REPORT.badgeText} !important;
                 border-radius: 25px !important;
                 margin-bottom: 15px !important;
                 text-align: center !important;
             `;
         });
         
-        // Keep the number legible on the gold badge
+        // Keep the number legible on the red badge
         clonedDoc.querySelectorAll('.years-badge .report-number').forEach(el => {
             el.style.cssText = `
-                color: ${THEME.ink} !important;
-                -webkit-text-fill-color: ${THEME.ink} !important;
+                color: ${REPORT.badgeText} !important;
+                -webkit-text-fill-color: ${REPORT.badgeText} !important;
                 font-weight: 700 !important;
                 font-size: 1.3em !important;
             `;
@@ -309,7 +318,7 @@
         clonedDoc.querySelectorAll('.report-divider').forEach(el => {
             el.style.cssText = `
                 height: 1px !important;
-                background: linear-gradient(90deg, transparent, rgba(173, 79, 12, 0.25), transparent) !important;
+                background: linear-gradient(90deg, transparent, ${REPORT.rule}, transparent) !important;
                 margin: 6px 0 !important;
                 display: block !important;
                 border: none !important;
@@ -353,7 +362,7 @@
         clonedDoc.querySelectorAll('.report-decoration').forEach(el => {
             el.style.cssText = `
                 font-size: 16px !important;
-                color: rgba(173, 79, 12, 0.4) !important;
+                color: #b48327 !important;
                 margin-bottom: 6px !important;
                 letter-spacing: 8px !important;
                 display: block !important;
@@ -705,8 +714,8 @@
         .annual-report-tab {
             display: inline-block;
             padding: 12px 28px !important;
-            background: linear-gradient(115deg, #ffe88f, ${THEME.honey} 48%, #ffab62) !important;
-            color: ${THEME.ink} !important;
+            background: ${REPORT.badge} !important;
+            color: ${REPORT.badgeText} !important;
             border: none !important;
             border-radius: 25px !important;
             font-weight: 700 !important;
@@ -1093,7 +1102,7 @@
         
         /* Full-width cream panel */
         .annual-report-container {
-            background: linear-gradient(160deg, #fffdf4, ${THEME.cream} 40%, #fff2d5 100%);
+            background: ${THEME.cream};
             padding: 8px 0 10px 0;
             position: relative;
             overflow: visible;
@@ -1124,7 +1133,7 @@
             font-family: 'Times New Roman', Times, serif;
             font-size: 11px;
             font-weight: normal;
-            color: ${THEME.accent};
+            color: ${REPORT.red};
             line-height: 14px;
         }
         
@@ -1186,13 +1195,13 @@
         }
         
         .page-dot.active {
-            background: ${THEME.accent};
+            background: ${REPORT.red};
             -webkit-transform: scale(1.2);
             transform: scale(1.2);
         }
         
         .page-dot:hover {
-            background: ${THEME.orange};
+            background: ${REPORT.gold};
         }
         
         /* Swipe hint */
@@ -1218,7 +1227,7 @@
         .page-label {
             text-align: center;
             font-size: 16px;
-            color: ${THEME.accent};
+            color: ${REPORT.red};
             font-weight: 700;
             margin-top: 5px;
             margin-bottom: 12px;
@@ -1273,21 +1282,35 @@
         .report-year {
             font-size: 60px;
             font-weight: 700;
-            background: linear-gradient(125deg, #883106, #c5490a, #983004);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
+            color: ${REPORT.red};
             line-height: 1;
             margin-bottom: 8px;
         }
         
         .report-subtitle {
+            display: flex;
+            justify-content: center;
+            align-items: center;
             font-size: 16px;
-            color: ${THEME.muted};
+            color: ${REPORT.gold};
             letter-spacing: 4px;
             margin-bottom: 25px;
         }
         
+        .report-rule {
+            flex: 0 1 50px;
+            height: 1px;
+            background: ${REPORT.rule};
+        }
+
+        .report-diamond {
+            flex: 0 0 5px;
+            margin: 0 9px;
+            height: 5px;
+            background: #c59a44;
+            transform: rotate(45deg);
+        }
+
         .report-section {
             background: ${THEME.paper};
             -webkit-backdrop-filter: blur(10px);
@@ -1295,7 +1318,7 @@
             border-radius: 12px;
             padding: 16px 14px;
             margin-bottom: 12px;
-            border: 1px solid rgba(173, 79, 12, 0.1);
+            border: 1px solid ${REPORT.frame};
             box-shadow: 3px 3px 10px rgba(126, 73, 10, 0.12);
             position: relative;
             z-index: 1;
@@ -1304,14 +1327,18 @@
             width: 100%;
         }
         
-        .report-section.creator {
-            border-left: 4px solid ${THEME.orange};
+        .report-corner {
+            position: absolute;
+            width: 16px;
+            height: 16px;
+            pointer-events: none;
+            border: 0 solid ${REPORT.frame};
         }
-        
-        .report-section.reader {
-            border-left: 4px solid ${THEME.gold};
-        }
-        
+        .report-corner.tl { top: 3px; left: 3px; border-width: 1px 0 0 1px; border-top-left-radius: 6px; }
+        .report-corner.tr { top: 3px; right: 3px; border-width: 1px 1px 0 0; border-top-right-radius: 6px; }
+        .report-corner.bl { bottom: 3px; left: 3px; border-width: 0 0 1px 1px; border-bottom-left-radius: 6px; }
+        .report-corner.br { bottom: 3px; right: 3px; border-width: 0 1px 1px 0; border-bottom-right-radius: 6px; }
+
         .report-text {
             font-size: 17px;
             line-height: 1.8;
@@ -1335,27 +1362,27 @@
         }
         
         .report-highlight {
-            color: ${THEME.ochre};
+            color: ${REPORT.gold};
             font-weight: 700;
             font-size: 1.35em;
         }
         
         .report-highlight.coral {
-            color: ${THEME.accent};
+            color: ${REPORT.red};
         }
         
         .report-highlight.amber {
-            color: ${THEME.ochre};
+            color: ${REPORT.gold};
         }
         
         .report-highlight.chestnut {
-            color: #795229;
+            color: ${REPORT.gold};
         }
         
         .report-number {
             font-size: 1.5em;
             font-weight: 700;
-            color: ${THEME.accent};
+            color: ${REPORT.red};
         }
         
         .report-emoji {
@@ -1365,7 +1392,7 @@
         
         .report-divider {
             height: 1px;
-            background: linear-gradient(90deg, transparent, rgba(173, 79, 12, 0.2), transparent);
+            background: linear-gradient(90deg, transparent, ${REPORT.rule}, transparent);
             margin: 14px 0;
         }
         
@@ -1379,7 +1406,7 @@
         
         .report-decoration {
             font-size: 16px;
-            color: rgba(173, 79, 12, 0.4);
+            color: #b48327;
             margin-bottom: 6px;
             letter-spacing: 8px;
             margin-bottom: 15px;
@@ -1396,10 +1423,7 @@
         .report-blessing {
             font-size: 22px;
             font-weight: 700;
-            background: linear-gradient(125deg, ${THEME.accent}, #b8490c);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
+            color: ${REPORT.red};
         }
         
         .report-decoration-end {
@@ -1410,18 +1434,27 @@
         
         .years-badge {
             display: inline-block;
-            background: linear-gradient(115deg, #ffe999, ${THEME.honey}, #ffbc78);
-            color: ${THEME.ink};
+            position: relative;
+            background: ${REPORT.badge};
+            color: ${REPORT.badgeText};
             padding: 10px 22px;
             border-radius: 50px;
             font-size: 17px;
             margin-bottom: 20px;
-            box-shadow: 0 4px 15px rgba(173, 79, 12, 0.4);
+            box-shadow: 0 3px 10px rgba(108, 32, 10, 0.16);
             text-align: center;
         }
         
+        .report-badge-ring {
+            position: absolute;
+            top: 3px; right: 3px; bottom: 3px; left: 3px;
+            border: 1px solid ${REPORT.frame};
+            border-radius: inherit;
+            pointer-events: none;
+        }
+
         .years-badge .report-number {
-            color: ${THEME.ink};
+            color: ${REPORT.badgeText};
             font-weight: 700;
             font-size: 1.3em;
         }
@@ -1751,7 +1784,7 @@
             font-family: 'Times New Roman', Times, serif !important;
             font-size: 18px !important;  /* increased by 2px */
             font-weight: normal !important;
-            color: ${THEME.accent} !important;
+            color: ${REPORT.red} !important;
             line-height: 22px !important;  /* Match logo height */
         }
         
@@ -1788,13 +1821,13 @@
         .export-mode .years-badge {
             font-size: 20px !important;
             padding: 10px 20px !important;
-            color: ${THEME.ink} !important;
+            color: ${REPORT.badgeText} !important;
             text-align: center !important;
         }
         
         .export-mode .years-badge .report-number {
-            color: ${THEME.ink} !important;
-            -webkit-text-fill-color: ${THEME.ink} !important;
+            color: ${REPORT.badgeText} !important;
+            -webkit-text-fill-color: ${REPORT.badgeText} !important;
         }
         
         .export-mode .page-label {
@@ -1838,7 +1871,7 @@
         .export-mode .report-blessing {
             font-size: 22px !important;
             font-weight: 700 !important;
-            color: ${THEME.accent} !important;
+            color: ${REPORT.red} !important;
             display: block !important;
         }
         
@@ -1848,19 +1881,19 @@
         
         .export-mode .report-number {
             font-size: 1.4em !important;
-            color: ${THEME.accent} !important;
+            color: ${REPORT.red} !important;
             font-weight: 700 !important;
         }
         
-        /* Keep the number legible on the gold badge */
+        /* Keep the number legible on the red badge */
         .export-mode .years-badge .report-number {
-            color: ${THEME.ink} !important;
-            -webkit-text-fill-color: ${THEME.ink} !important;
+            color: ${REPORT.badgeText} !important;
+            -webkit-text-fill-color: ${REPORT.badgeText} !important;
         }
         
         .export-mode .report-divider {
             height: 1px !important;
-            background: linear-gradient(90deg, transparent, rgba(173, 79, 12, 0.25), transparent) !important;
+            background: linear-gradient(90deg, transparent, ${REPORT.rule}, transparent) !important;
             margin: 6px 0 !important;
             display: block !important;
             width: 100% !important;
@@ -3576,9 +3609,16 @@
             AC = topAuthor[1].topWorkVisits || 0; // Views of that work
         }
         
+        // The PNG renderer hides pseudo-elements, so keep decorations in the DOM.
+        const corners = ['tl', 'tr', 'bl', 'br'].map(pos =>
+            `<span aria-hidden="true" class="report-corner ${pos}"></span>`
+        ).join('');
+        const rule = '<span aria-hidden="true" class="report-rule"></span>';
+        const diamond = '<span aria-hidden="true" class="report-diamond"></span>';
         const creatorContent = hasCreatorData ? `
             <div class="page-label">✍️ 创作者报告</div>
             <div class="report-section creator" style="flex: 1;">
+                ${corners}
                 ${B > 0 ? `
                 <div class="report-text">
                     <span class="report-emoji">✍️</span> ${year}年，你开了 <span class="nowrap"><span class="report-highlight coral">${B}</span> 个坑</span>，写下了 <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${D}</span> 本</span>《朝花夕拾》！
@@ -3636,6 +3676,7 @@
         const readerContent = `
             <div class="page-label">📖 阅读者报告</div>
             <div class="report-section reader" style="flex: 1;">
+                ${corners}
                 <div class="report-text">
                     <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight amber">${L}</span> 本</span>《红楼梦》
                 </div>
@@ -3689,8 +3730,9 @@
                         <!-- Fixed Header -->
                         <div class="report-header">
                             <div class="report-year">${year}</div>
-                            <div class="report-subtitle">年 度 报 告</div>
+                            <div class="report-subtitle">${rule}${diamond}<span>年 度 报 告</span>${diamond}${rule}</div>
                             <div class="years-badge">
+                                <span aria-hidden="true" class="report-badge-ring"></span>
                                 <span class="report-emoji">✨</span>
                                 ${username ? `<strong>${username}</strong>，` : ''}这是你在AO3的第 <span class="report-number">${yearsOnAO3}</span> 年
                                 <span class="report-emoji">✨</span>

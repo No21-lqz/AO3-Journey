@@ -65,7 +65,7 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
 - Swipeable card interface
 - Responsive design for desktop, tablet, and mobile
 - Gradient backgrounds and smooth animations
-- 2026 annual report in creamy yellow with goldfish-orange accents, including PNG exports
+- 2026 annual report on pale cream with AO3 red and fine gold borders, both on screen and in PNG exports
 
 ### 💾 Smart Caching
 

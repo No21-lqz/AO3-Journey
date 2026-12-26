@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    http://tampermonkey.net/
-// @version      1.0.10
+// @version      1.0.11
 // @author       No21_lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -24,10 +24,19 @@
         orange: '#f47a35',
         gold: '#e6a126',
         accent: '#a63910',
-        ochre: '#825200',
         ink: '#482c1d',
         muted: '#765538',
         line: '#ebd6a1'
+    };
+
+    // 2026 annual report only. Numbered year summaries keep their own palette.
+    const REPORT = {
+        red: '#990000',
+        gold: '#94600d',
+        frame: '#d8b468',
+        rule: '#dfc185',
+        badgeText: '#ffe7a4',
+        badge: 'linear-gradient(100deg, #870a11, #ac151c, #870a11)'
     };
 
     const SCAN_FORMAT = 2; // Work-linked comments and strict AO3 rating data.
@@ -273,8 +282,8 @@
         .annual-report-tab {
             display: inline-block;
             padding: 12px 28px !important;
-            background: linear-gradient(115deg, #ffe88f, ${THEME.honey} 48%, #ffab62) !important;
-            color: ${THEME.ink} !important;
+            background: ${REPORT.badge} !important;
+            color: ${REPORT.badgeText} !important;
             border: none !important;
             border-radius: 25px !important;
             font-weight: 700 !important;
@@ -619,7 +628,7 @@
         }
         
         .annual-report-container {
-            background: linear-gradient(160deg, #fffdf4, ${THEME.cream} 40%, #fff2d5 100%);
+            background: ${THEME.cream};
             padding: 15px 15px 10px 15px;
             position: relative;
             overflow: hidden;
@@ -650,7 +659,7 @@
             font-family: 'Times New Roman', Times, serif;
             font-size: 16px;
             font-weight: normal;
-            color: ${THEME.accent};
+            color: ${REPORT.red};
             line-height: 20px;
         }
         
@@ -702,12 +711,12 @@
         }
         
         .page-dot.active {
-            background: ${THEME.accent};
+            background: ${REPORT.red};
             transform: scale(1.2);
         }
         
         .page-dot:hover {
-            background: ${THEME.orange};
+            background: ${REPORT.gold};
         }
         
         /* Swipe hint */
@@ -731,7 +740,7 @@
         .page-label {
             text-align: center;
             font-size: 16px;
-            color: ${THEME.accent};
+            color: ${REPORT.red};
             font-weight: 700;
             margin-top: 5px;
             margin-bottom: 12px;
@@ -794,41 +803,59 @@
         .report-year {
             font-size: 60px;
             font-weight: 700;
-            background: linear-gradient(125deg, #883106, #c5490a, #983004);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
+            color: ${REPORT.red};
             line-height: 1;
             margin-bottom: 8px;
         }
         
         .report-subtitle {
+            display: flex;
+            justify-content: center;
+            align-items: center;
             font-size: 16px;
-            color: ${THEME.muted};
+            color: ${REPORT.gold};
             letter-spacing: 4px;
             margin-bottom: 25px;
         }
         
+        .report-rule {
+            flex: 0 1 50px;
+            height: 1px;
+            background: ${REPORT.rule};
+        }
+
+        .report-diamond {
+            flex: 0 0 5px;
+            margin: 0 9px;
+            height: 5px;
+            background: #c59a44;
+            transform: rotate(45deg);
+        }
+
         .report-section {
             background: ${THEME.paper};
             backdrop-filter: blur(10px);
             border-radius: 16px;
             padding: 18px;
             margin-bottom: 15px;
-            border: 1px solid rgba(173, 79, 12, 0.1);
+            border: 1px solid ${REPORT.frame};
             box-shadow: 4px 4px 12px rgba(126, 73, 10, 0.15);
             position: relative;
             z-index: 1;
         }
         
-        .report-section.creator {
-            border-left: 4px solid ${THEME.orange};
+        .report-corner {
+            position: absolute;
+            width: 16px;
+            height: 16px;
+            pointer-events: none;
+            border: 0 solid ${REPORT.frame};
         }
-        
-        .report-section.reader {
-            border-left: 4px solid ${THEME.gold};
-        }
-        
+        .report-corner.tl { top: 3px; left: 3px; border-width: 1px 0 0 1px; border-top-left-radius: 6px; }
+        .report-corner.tr { top: 3px; right: 3px; border-width: 1px 1px 0 0; border-top-right-radius: 6px; }
+        .report-corner.bl { bottom: 3px; left: 3px; border-width: 0 0 1px 1px; border-bottom-left-radius: 6px; }
+        .report-corner.br { bottom: 3px; right: 3px; border-width: 0 1px 1px 0; border-bottom-right-radius: 6px; }
+
         .report-text {
             overflow-wrap: break-word;
             overflow-wrap: anywhere;
@@ -849,27 +876,27 @@
         }
         
         .report-highlight {
-            color: ${THEME.ochre};
+            color: ${REPORT.gold};
             font-weight: 700;
             font-size: 1.35em;
         }
         
         .report-highlight.coral {
-            color: ${THEME.accent};
+            color: ${REPORT.red};
         }
         
         .report-highlight.amber {
-            color: ${THEME.ochre};
+            color: ${REPORT.gold};
         }
         
         .report-highlight.chestnut {
-            color: #795229;
+            color: ${REPORT.gold};
         }
         
         .report-number {
             font-size: 1.5em;
             font-weight: 700;
-            color: ${THEME.accent};
+            color: ${REPORT.red};
         }
         
         .report-emoji {
@@ -879,7 +906,7 @@
         
         .report-divider {
             height: 1px;
-            background: linear-gradient(90deg, transparent, rgba(173, 79, 12, 0.2), transparent);
+            background: linear-gradient(90deg, transparent, ${REPORT.rule}, transparent);
             margin: 14px 0;
         }
         
@@ -903,14 +930,12 @@
         .report-blessing {
             font-size: 22px;
             font-weight: 700;
-            background: linear-gradient(125deg, ${THEME.accent}, #b8490c);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
+            color: ${REPORT.red};
         }
         
         .report-decoration {
             font-size: 16px;
-            color: rgba(173, 79, 12, 0.4);
+            color: #b48327;
             margin-bottom: 6px;
             letter-spacing: 8px;
         }
@@ -923,18 +948,27 @@
         
         .years-badge {
             display: inline-block;
-            background: linear-gradient(115deg, #ffe999, ${THEME.honey}, #ffbc78);
-            color: ${THEME.ink};
+            position: relative;
+            background: ${REPORT.badge};
+            color: ${REPORT.badgeText};
             padding: 10px 22px;
             border-radius: 50px;
             font-size: 17px;
             margin-bottom: 20px;
-            box-shadow: 0 4px 15px rgba(173, 79, 12, 0.4);
+            box-shadow: 0 3px 10px rgba(108, 32, 10, 0.16);
             text-align: center;
         }
         
+        .report-badge-ring {
+            position: absolute;
+            top: 3px; right: 3px; bottom: 3px; left: 3px;
+            border: 1px solid ${REPORT.frame};
+            border-radius: inherit;
+            pointer-events: none;
+        }
+
         .years-badge .report-number {
-            color: ${THEME.ink};
+            color: ${REPORT.badgeText};
             font-weight: 700;
             font-size: 1.3em;
         }
@@ -1115,7 +1149,7 @@
             font-family: 'Times New Roman', Times, serif !important;
             font-size: 20px !important;
             font-weight: normal !important;
-            color: ${THEME.accent} !important;
+            color: ${REPORT.red} !important;
             line-height: 24px !important;
         }
         
@@ -1140,21 +1174,20 @@
             background: none !important;
             -webkit-background-clip: unset !important;
             background-clip: unset !important;
-            -webkit-text-fill-color: ${THEME.accent} !important;
-            color: ${THEME.accent} !important;
+            -webkit-text-fill-color: ${REPORT.red} !important;
+            color: ${REPORT.red} !important;
         }
         
         /* Solid button backgrounds */
         .export-mode .years-badge {
-            background: ${THEME.honey} !important;
+            background: ${REPORT.badge} !important;
         }
         
         .export-mode .year-tab {
             background: ${THEME.paper} !important;
         }
         
-        .export-mode .year-tab.active,
-        .export-mode .annual-report-tab {
+        .export-mode .year-tab.active {
             background: ${THEME.honey} !important;
             box-shadow: none !important;
         }
@@ -3025,9 +3058,16 @@
             AC = topAuthor[1].topWorkVisits || 0; // Views of that work
         }
         
+        // The PNG renderer hides pseudo-elements, so keep decorations in the DOM.
+        const corners = ['tl', 'tr', 'bl', 'br'].map(pos =>
+            `<span aria-hidden="true" class="report-corner ${pos}"></span>`
+        ).join('');
+        const rule = '<span aria-hidden="true" class="report-rule"></span>';
+        const diamond = '<span aria-hidden="true" class="report-diamond"></span>';
         const creatorContent = hasCreatorData ? `
             <div class="page-label">✍️ 创作者报告</div>
             <div class="report-section creator" style="flex: 1;">
+                ${corners}
                 ${B > 0 ? `
                 <div class="report-text">
                     <span class="report-emoji">✍️</span> ${year}年，你开了 <span class="nowrap"><span class="report-highlight coral">${B}</span> 个坑</span>，写下了 <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${D}</span> 本</span>《朝花夕拾》！
@@ -3087,6 +3127,7 @@
         const readerContent = `
             <div class="page-label">📖 阅读者报告</div>
             <div class="report-section reader" style="flex: 1;">
+                ${corners}
                 <div class="report-text">
                     <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight amber">${L}</span> 本</span>《红楼梦》
                 </div>
@@ -3140,8 +3181,9 @@
                         <!-- Fixed Header -->
                         <div class="report-header">
                             <div class="report-year">${year}</div>
-                            <div class="report-subtitle">年 度 报 告</div>
+                            <div class="report-subtitle">${rule}${diamond}<span>年 度 报 告</span>${diamond}${rule}</div>
                             <div class="years-badge">
+                                <span aria-hidden="true" class="report-badge-ring"></span>
                                 <span class="report-emoji">✨</span>
                                 ${username ? `<strong>${username}</strong>，` : ''}这是你在AO3的第 <span class="report-number">${yearsOnAO3}</span> 年
                                 <span class="report-emoji">✨</span>
@@ -3940,15 +3982,14 @@
                                 background: none !important;
                 -webkit-background-clip: unset !important;
                 background-clip: unset !important;
-                                -webkit-text-fill-color: ${THEME.accent} !important;
-                                color: ${THEME.accent} !important;
+                                -webkit-text-fill-color: ${REPORT.red} !important;
+                                color: ${REPORT.red} !important;
                             }
             
             /* Solid button backgrounds */
             .years-badge {
-                background: ${THEME.honey} !important;
-                                background-image: none !important;
-                            }
+                background: ${REPORT.badge} !important;
+            }
             
             .year-tab {
                 background: ${THEME.paper} !important;
@@ -3961,7 +4002,7 @@
             }
             
             .annual-report-tab {
-                background: ${THEME.honey} !important;
+                background: ${REPORT.red} !important;
                 background-image: none !important;
                 box-shadow: none !important;
                             }
@@ -4088,7 +4129,7 @@
                 height: 2px !important;
                 min-height: 2px !important;
                 margin: 12px 0 !important;
-                background: linear-gradient(90deg, transparent 0%, rgba(173, 79, 12, 0.3) 20%, rgba(173, 79, 12, 0.3) 80%, transparent 100%) !important;
+                background: linear-gradient(90deg, transparent, ${REPORT.rule}, transparent) !important;
                 background-color: transparent !important;
                 border: none !important;
                 opacity: 1 !important;
@@ -4128,7 +4169,7 @@
             
             .report-decoration {
                 font-size: 16px !important;
-                color: rgba(173, 79, 12, 0.4) !important;
+                color: #b48327 !important;
                 margin-bottom: 6px !important;
                 margin-top: 0 !important;
                 letter-spacing: 8px !important;
@@ -4344,7 +4385,7 @@
                             height: 2px !important;
                             min-height: 2px !important;
                             margin: 12px 0 !important;
-                            background: linear-gradient(90deg, transparent 0%, rgba(173, 79, 12, 0.3) 20%, rgba(173, 79, 12, 0.3) 80%, transparent 100%) !important;
+                            background: linear-gradient(90deg, transparent, ${REPORT.rule}, transparent) !important;
                             opacity: 1 !important;
                         `;
                     });
