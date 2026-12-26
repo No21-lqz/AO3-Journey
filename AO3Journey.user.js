@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    http://tampermonkey.net/
-// @version      1.0.11
+// @version      1.0.12
 // @author       No21_lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -258,7 +258,10 @@
         #refresh-journey.visible {
             display: inline-block;
         }
-        #export-journey:disabled,
+        #export-journey:disabled {
+            opacity: 1 !important;
+            cursor: wait !important;
+        }
         #refresh-journey:disabled {
             opacity: 0.6 !important;
             cursor: wait !important;
@@ -764,11 +767,8 @@
             }
         }
         
-        /* Subtle floating particles - light theme */
-        /* NOTE: This pseudo-element causes issues with html2canvas export */
-        /* The export function injects styles to disable it during capture */
-        .annual-report-container::before {
-            content: '';
+        /* Keep the texture on screen. html2canvas skips only this layer. */
+        .report-particles {
             position: absolute;
             top: 0;
             left: 0;
@@ -783,14 +783,6 @@
                 radial-gradient(2px 2px at 160px 120px, rgba(173, 79, 12, 0.06), transparent);
             background-size: 200px 200px;
             pointer-events: none;
-        }
-        
-        /* Hide particles in export mode - prevents html2canvas createPattern error */
-        .export-mode .annual-report-container::before {
-            content: none !important;
-            display: none !important;
-            background: none !important;
-            background-image: none !important;
         }
         
         .report-header {
@@ -862,10 +854,32 @@
             font-size: 17px;
             line-height: 1.8;
             color: ${THEME.ink};
-            text-align: justify;
+            text-align: left;
             margin-bottom: 12px;
         }
         
+        /* Reserve one gutter for the icon on both the screen and the PNG. */
+        .report-text:not(.report-closing) {
+            position: relative;
+            padding-left: 1.65em;
+            text-indent: 0;
+        }
+        .report-text:not(.report-closing) > .report-emoji:first-child {
+            position: absolute;
+            top: 0;
+            left: 0;
+            margin: 0;
+            white-space: nowrap;
+        }
+        .report-closing {
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+        }
+        .report-closing > .report-emoji {
+            flex: none;
+        }
+
         .report-text:last-child {
             margin-bottom: 0;
         }
@@ -2838,13 +2852,11 @@
                 document.getElementById('progress-view').style.display = 'block';
                 exportBtn.classList.remove('visible');
                 refreshBtn.classList.remove('visible');
-                document.getElementById('journey-title').textContent = 'AO3 Journey';
             }
             if (!username) {
                 updateProgress('请先登录 AO3', '登录后重新打开报告。', 0);
                 return;
             }
-            document.getElementById('journey-title').textContent = username + ' 的 AO3 旅程';
             updateProgress('准备扫描…', '正在检查已保存的进度', 0);
             db = await openScanDatabase(username);
             const revision = (await readState(db, 'revision')) || 0;
@@ -3111,7 +3123,7 @@
                 
                 <div class="report-divider"></div>
                 
-                <div class="report-text" style="text-align: center; font-size: 17px;">
+                <div class="report-text report-closing" style="text-align: center; font-size: 17px;">
                     <span class="report-emoji">🏠</span> 今年，你也撑起了这个家！<span class="report-emoji">🏠</span>
                 </div>
             </div>
@@ -3154,7 +3166,7 @@
                 
                 <div class="report-divider"></div>
                 
-                <div class="report-text" style="text-align: center; font-size: 17px;">
+                <div class="report-text report-closing" style="text-align: center; font-size: 17px;">
                     <span class="report-emoji">💪</span> 女人，就是要多看这些才有力气讨生活啊 <span class="report-emoji">💪</span>
                 </div>
             </div>
@@ -3173,6 +3185,7 @@
             <div class="annual-report-view" data-year="annual-${year}">
                 <div class="annual-report-wrapper">
                     <div class="annual-report-container" tabindex="0">
+                        <span class="report-particles" aria-hidden="true" data-html2canvas-ignore="true"></span>
                         <!-- AO3 Branding -->
                         <div class="report-branding">
                             <img src="https://archiveofourown.org/images/ao3_logos/logo_42.png" alt="AO3" class="report-branding-logo">
@@ -3242,10 +3255,10 @@
         let currentX = 0;
         let isDragging = false;
         
-        // Hide hint after 3 seconds
+        // Don't resize the visible report while saving. Swiping also dismisses the hint.
         if (hint) {
             setTimeout(() => {
-                hint.classList.add('hidden');
+                if (!hint.closest('[aria-busy="true"]')) hint.classList.add('hidden');
             }, 3000);
         }
         
@@ -3744,14 +3757,6 @@
             return null;
         }
         const kind = annual ? (card.classList.contains('creator') ? 'Creator' : 'Reader') : 'Summary';
-        const message = document.createElement('div');
-        message.setAttribute('role', 'status');
-        message.setAttribute('data-html2canvas-ignore', 'true');
-        message.textContent = '⏳ 图片生成中…';
-        message.style.cssText = `position:fixed;top:max(12px, env(safe-area-inset-top));left:50%;
-            transform:translateX(-50%);padding:10px 16px;border-radius:12px;z-index:1000002;
-            background:${THEME.honey};color:${THEME.ink};font:15px/1.4 system-ui;white-space:nowrap;`;
-        wrapper.parentNode.appendChild(message);
 
         // Capture events for browsers without inert, including older Safari.
         const events = ['click', 'touchstart', 'touchmove', 'touchend', 'mousedown', 'keydown'];
@@ -3763,18 +3768,14 @@
         wrapper.setAttribute('aria-busy', 'true');
         wrapper.setAttribute('inert', '');
         button.disabled = true;
-        const scrollTop = wrapper.parentNode.scrollTop;
         return {
             element, year, page, type: annual ? 'annual-report' : 'year-view',
             basename: `AO3-Journey-${year}-${kind}`,
             finish() {
-                wrapper.classList.remove('export-mode');
                 for (const event of events) wrapper.removeEventListener(event, block, true);
                 wrapper.removeAttribute('inert');
                 wrapper.removeAttribute('aria-busy');
-                message.remove();
                 button.disabled = false;
-                wrapper.parentNode.scrollTop = scrollTop;
             }
         };
     }
@@ -3830,7 +3831,6 @@
         styleEl.textContent = `
             /* CRITICAL: Completely disable ALL pseudo-elements to prevent createPattern errors */
             *::before, *::after,
-            .annual-report-container::before,
             .annual-report-container::after,
             .report-footer::before, 
             .report-footer::after,
@@ -4119,8 +4119,6 @@
                 font-size: 16px !important;
                 line-height: 1.5 !important;
                 margin-bottom: 10px !important;
-                padding-left: 1.5em !important;
-                text-indent: -1.5em !important;
             }
             
             .report-divider {
@@ -4200,25 +4198,14 @@
     }
     
     /**
-     * Main export function - simplified with export-mode class
+     * Prepare the image in the html2canvas clone, leaving the live view in place.
      */
     async function exportJourney(exportBtn) {
         const target = beginExport(exportBtn);
         if (!target) return;
-        const wrapper = document.getElementById('journey-wrapper');
         try {
             await loadHtml2Canvas();
             debugLog('Export target:', target.type, target.element);
-            
-            // Scroll to top and wait for render
-            const overlay = document.getElementById('journey-overlay');
-            if (overlay) overlay.scrollTop = 0;
-            
-            // Enable export mode on live document (for visual feedback)
-            wrapper?.classList.add('export-mode');
-            
-            // Wait for CSS to apply and layout to stabilize
-            await sleep(300);
             
             // Ensure fonts are loaded before capturing
             if (document.fonts && document.fonts.ready) {
@@ -4256,11 +4243,9 @@
                     // CRITICAL: Inject export-safe styles into the cloned document
                     injectExportStyles(clonedDoc);
                         
-                    // Also add export-mode class to cloned wrapper
-                    const clonedWrapper = clonedDoc.getElementById('journey-wrapper');
-                    if (clonedWrapper) {
-                        clonedWrapper.classList.add('export-mode');
-                        }
+                    // Reset only the cloned scroll position, never the visible report.
+                    clonedDoc.getElementById('journey-overlay').scrollTop = 0;
+                    clonedDoc.getElementById('journey-wrapper').classList.add('export-mode');
                         
                     const currentPageNum = target.page;
 
@@ -4400,9 +4385,6 @@
                 }
             });
             
-            // Disable export mode
-            wrapper?.classList.remove('export-mode');
-                
             if (!canvas || canvas.width === 0 || canvas.height === 0) {
                 throw new Error('Canvas is empty - capture failed');
             }
@@ -4462,8 +4444,6 @@
             set(row, 'box-sizing', 'border-box');
             if (row === card.lastElementChild) {
                 set(row, 'text-align', 'center');
-                set(row, 'padding-left', '0');
-                set(row, 'text-indent', '0');
             }
         }
 
@@ -4512,7 +4492,7 @@
                 <div id="journey-header">
                     <div id="journey-title-container">
                         <img src="https://archiveofourown.org/images/ao3_logos/logo_42.png" alt="AO3" id="ao3-header-logo">
-                        <h2 id="journey-title">AO3 Journey</h2>
+                        <h2 id="journey-title">AO3足迹</h2>
                     </div>
                     <div id="journey-header-buttons">
                         <button id="refresh-journey" title="增量更新，保留往年阅读记录">🔄 刷新</button>

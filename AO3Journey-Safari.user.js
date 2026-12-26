@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.11
+// @version      1.0.12
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -294,7 +294,7 @@
             `;
         });
         
-        // Fix text elements - reduced line height + hanging indent for emoji + smaller paragraph gap
+        // Use compact paragraph spacing, preserving the shared icon gutter.
         clonedDoc.querySelectorAll('.report-text').forEach(el => {
             el.style.cssText = `
                 font-size: ${cfg.font.text} !important;
@@ -303,8 +303,6 @@
                 text-align: left !important;
                 margin-bottom: 4px !important;
                 word-break: break-word !important;
-                padding-left: 1.5em !important;
-                text-indent: -1.5em !important;
             `;
         });
         
@@ -690,7 +688,10 @@
         #refresh-journey.visible {
             display: inline-block;
         }
-        #export-journey:disabled,
+        #export-journey:disabled {
+            opacity: 1 !important;
+            cursor: wait !important;
+        }
         #refresh-journey:disabled {
             opacity: 0.6 !important;
             cursor: wait !important;
@@ -1252,9 +1253,8 @@
             }
         }
         
-        /* Subtle floating particles - light theme */
-        .annual-report-container::before {
-            content: '';
+        /* Keep the texture on screen. html2canvas skips only this layer. */
+        .report-particles {
             position: absolute;
             top: 0;
             left: 0;
@@ -1357,6 +1357,28 @@
             display: inline;
         }
         
+        /* Reserve one gutter for the icon on both the screen and the PNG. */
+        .report-text:not(.report-closing) {
+            position: relative;
+            padding-left: 1.65em;
+            text-indent: 0;
+        }
+        .report-text:not(.report-closing) > .report-emoji:first-child {
+            position: absolute;
+            top: 0;
+            left: 0;
+            margin: 0;
+            white-space: nowrap;
+        }
+        .report-closing {
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+        }
+        .report-closing > .report-emoji {
+            flex: none;
+        }
+
         .report-text:last-child {
             margin-bottom: 0;
         }
@@ -1751,12 +1773,10 @@
         }
         
         /* ==================== EXPORT MODE STYLES ==================== */
-        /* These styles are applied during PNG export to fix html2canvas issues */
-        
-        .export-mode .annual-report-container::before {
-            content: none !important;
-            display: none !important;
-            background: none !important;
+        /* Snap the clone to the selected page before html2canvas measures it. */
+        .export-mode, .export-mode * {
+            transition: none !important;
+            animation: none !important;
         }
         
         .export-mode .annual-report-container {
@@ -1902,7 +1922,6 @@
         
         .export-mode .report-closing {
             text-align: center !important;
-            display: block !important;
             width: 100% !important;
         }
         
@@ -3401,13 +3420,11 @@
                 document.getElementById('progress-view').style.display = 'block';
                 exportBtn.classList.remove('visible');
                 refreshBtn.classList.remove('visible');
-                document.getElementById('journey-title').textContent = 'AO3 Journey';
             }
             if (!username) {
                 updateProgress('请先登录 AO3', '登录后重新打开报告。', 0);
                 return;
             }
-            document.getElementById('journey-title').textContent = username + ' 的 AO3 旅程';
             updateProgress('准备扫描…', '正在检查已保存的进度', 0);
             db = await openScanDatabase(username);
             const revision = (await readState(db, 'revision')) || 0;
@@ -3722,6 +3739,7 @@
             <div class="annual-report-view" data-year="annual-${year}">
                 <div class="annual-report-wrapper">
                     <div class="annual-report-container" tabindex="0">
+                        <span class="report-particles" aria-hidden="true" data-html2canvas-ignore="true"></span>
                         <!-- AO3 Branding -->
                         <div class="report-branding">
                             <img src="https://archiveofourown.org/images/ao3_logos/logo_42.png" alt="AO3" class="report-branding-logo">
@@ -3792,10 +3810,10 @@
         let isDragging = false;
         let isHorizontalSwipe = null; // null = not determined, true = horizontal, false = vertical
         
-        // Hide hint after 3 seconds
+        // Don't resize the visible report while saving. Swiping also dismisses the hint.
         if (hint) {
             setTimeout(() => {
-                hint.classList.add('hidden');
+                if (!hint.closest('[aria-busy="true"]')) hint.classList.add('hidden');
             }, 3000);
         }
         
@@ -4301,8 +4319,6 @@
             set(row, 'box-sizing', 'border-box');
             if (row === card.lastElementChild) {
                 set(row, 'text-align', 'center');
-                set(row, 'padding-left', '0');
-                set(row, 'text-indent', '0');
             }
         }
 
@@ -4349,14 +4365,6 @@
             return null;
         }
         const kind = annual ? (card.classList.contains('creator') ? 'Creator' : 'Reader') : 'Summary';
-        const message = document.createElement('div');
-        message.setAttribute('role', 'status');
-        message.setAttribute('data-html2canvas-ignore', 'true');
-        message.textContent = '⏳ 图片生成中…';
-        message.style.cssText = `position:fixed;top:max(12px, env(safe-area-inset-top));left:50%;
-            transform:translateX(-50%);padding:10px 16px;border-radius:12px;z-index:1000002;
-            background:${THEME.honey};color:${THEME.ink};font:15px/1.4 system-ui;white-space:nowrap;`;
-        wrapper.parentNode.appendChild(message);
 
         // Capture events for browsers without inert, including older Safari.
         const events = ['click', 'touchstart', 'touchmove', 'touchend', 'mousedown', 'keydown'];
@@ -4368,18 +4376,14 @@
         wrapper.setAttribute('aria-busy', 'true');
         wrapper.setAttribute('inert', '');
         button.disabled = true;
-        const scrollTop = wrapper.parentNode.scrollTop;
         return {
             element, year, page, type: annual ? 'annual-report' : 'year-view',
             basename: `AO3-Journey-${year}-${kind}`,
             finish() {
-                wrapper.classList.remove('export-mode');
                 for (const event of events) wrapper.removeEventListener(event, block, true);
                 wrapper.removeAttribute('inert');
                 wrapper.removeAttribute('aria-busy');
-                message.remove();
                 button.disabled = false;
-                wrapper.parentNode.scrollTop = scrollTop;
             }
         };
     }
@@ -4479,7 +4483,7 @@
                 <div id="journey-header">
                     <div id="journey-title-container">
                         <img src="https://archiveofourown.org/images/ao3_logos/logo_42.png" alt="AO3" id="ao3-header-logo">
-                        <h2 id="journey-title">AO3 Journey</h2>
+                        <h2 id="journey-title">AO3足迹</h2>
                     </div>
                     <div id="journey-header-buttons">
                         <button id="refresh-journey" title="增量更新，保留往年阅读记录">🔄 刷新</button>
@@ -4581,17 +4585,6 @@
                     });
                 }
                 
-                // Scroll overlay to top first
-                const overlay = document.getElementById('journey-overlay');
-                if (overlay) overlay.scrollTop = 0;
-                
-                // Enable export mode on the wrapper
-                const wrapper = document.getElementById('journey-wrapper');
-                wrapper?.classList.add('export-mode');
-                
-                // Wait for CSS to apply and layout to stabilize
-                await new Promise(resolve => setTimeout(resolve, 300));
-                
                 // Ensure fonts are loaded before capturing
                 if (document.fonts && document.fonts.ready) {
                     await document.fonts.ready;
@@ -4627,32 +4620,14 @@
                     allowTaint: true,
                     logging: CONFIG.DEBUG_MODE,
                     imageTimeout: 15000,
-                    ignoreElements: (element) => {
-                        // Ignore elements that might cause pattern errors
-                        const tagName = element.tagName?.toLowerCase();
-                        if (tagName === 'style' || tagName === 'script') return false;
-                        
-                        // Check for problematic computed styles
-                        try {
-                            const style = window.getComputedStyle(element, '::before');
-                            const bgImage = style.backgroundImage;
-                            if (bgImage && bgImage.includes('radial-gradient')) {
-                                return true; // Ignore this element
-                            }
-                        } catch (e) {}
-                        
-                        return false;
-                    },
                     onclone: (clonedDoc, clonedTarget) => {
                         if (!isAnnualReport) {
                             prepareYearExport(clonedDoc, clonedTarget, width);
                             return;
                         }
-                        // Add export-mode class to cloned wrapper
-                        const clonedWrapper = clonedDoc.getElementById('journey-wrapper');
-                        if (clonedWrapper) {
-                            clonedWrapper.classList.add('export-mode');
-                        }
+                        // Reset only the cloned scroll position, never the visible report.
+                        clonedDoc.getElementById('journey-overlay').scrollTop = 0;
+                        clonedDoc.getElementById('journey-wrapper').classList.add('export-mode');
                         
                         applyAnnualReportExportStyles(clonedDoc, currentPageNum);
 
