@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: English Edition
 // @namespace    http://tampermonkey.net/
-// @version      1.0.13
+// @version      1.0.14
 // @author       No21-lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -178,6 +178,8 @@
         }
         
         #journey-title {
+            min-width: 0;
+            overflow-wrap: anywhere;
             color: ${THEME.accent};
             margin: 0;
             font-family: 'Times New Roman', Times, serif;
@@ -2839,6 +2841,7 @@
         let db;
         try {
             const username = getLoggedInUsername();
+            document.getElementById('journey-title').textContent = username ? `${username}’s AO3 Journey` : 'AO3 Journey';
             if (!username || completedUser !== username) {
                 completedUser = null;
                 hasConfirmedAnnualReport = false;
@@ -4482,7 +4485,7 @@
                 <div id="journey-header">
                     <div id="journey-title-container">
                         <img src="https://archiveofourown.org/images/ao3_logos/logo_42.png" alt="AO3" id="ao3-header-logo">
-                        <h2 id="journey-title">AO3 Footprints</h2>
+                        <h2 id="journey-title">AO3 Journey</h2>
                     </div>
                     <div id="journey-header-buttons">
                         <button id="refresh-journey" title="Check for new activity">🔄 Refresh</button>

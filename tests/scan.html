@@ -76,6 +76,8 @@ async function run(script) {
     const scan = async (force = false) => {
         calls = [];
         await api.startScan(force);
+        const expectedTitle = script.includes('-EN') ? `${user}’s AO3 Journey` : `${user}的AO3之旅`;
+        check(document.getElementById('journey-title').textContent === expectedTitle, 'personalized journey title');
         return api.stats();
     };
     const state = async key => {

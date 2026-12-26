@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.13
+// @version      1.0.14
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -554,6 +554,8 @@
         }
         
         #journey-title {
+            min-width: 0;
+            overflow-wrap: anywhere;
             color: ${THEME.accent};
             margin: 0;
             font-family: 'Times New Roman', Times, serif;
@@ -3353,6 +3355,7 @@
         let db;
         try {
             const username = getLoggedInUsername();
+            document.getElementById('journey-title').textContent = username ? `${username}的AO3之旅` : 'AO3之旅';
             if (!username || completedUser !== username) {
                 completedUser = null;
                 hasConfirmedAnnualReport = false;
@@ -4443,7 +4446,7 @@
                 <div id="journey-header">
                     <div id="journey-title-container">
                         <img src="https://archiveofourown.org/images/ao3_logos/logo_42.png" alt="AO3" id="ao3-header-logo">
-                        <h2 id="journey-title">AO3足迹</h2>
+                        <h2 id="journey-title">AO3之旅</h2>
                     </div>
                     <div id="journey-header-buttons">
                         <button id="refresh-journey" title="增量更新，保留往年阅读记录">🔄 刷新</button>
