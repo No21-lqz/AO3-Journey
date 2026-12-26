@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: English Edition
 // @namespace    http://tampermonkey.net/
-// @version      1.0.14
+// @version      1.0.15
 // @author       No21-lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -926,6 +926,23 @@
             margin: 14px 0;
         }
         
+        /* Stretch both frames to the taller page. Only body rows share the
+           spare space, so the closing line stays at the bottom even after reflow.
+           Single reports and PNG clones keep their independent sizing. */
+        #journey-wrapper:not(.export-mode) .report-carousel[data-pages="2"] .report-page,
+        #journey-wrapper:not(.export-mode) .report-carousel[data-pages="2"] .report-section {
+            display: flex;
+            flex-direction: column;
+        }
+        #journey-wrapper:not(.export-mode) .report-carousel[data-pages="2"] .report-section,
+        #journey-wrapper:not(.export-mode) .report-carousel[data-pages="2"] .report-text:not(.report-closing) {
+            flex: 1 0 auto;
+        }
+        /* Adjacent margins no longer collapse inside a flex column. */
+        #journey-wrapper:not(.export-mode) .report-carousel[data-pages="2"] .report-text + .report-divider {
+            margin-top: 0 !important;
+        }
+
         /* The track is as tall as its longest page. Keep one footer below it. */
         .report-footer {
             text-align: center;
@@ -3087,7 +3104,7 @@
         const diamond = '<span aria-hidden="true" class="report-diamond"></span>';
         const creatorContent = hasCreatorData ? `
             <div class="page-label">✍️ Creator Report</div>
-            <div class="report-section creator" style="flex: 1;">
+            <div class="report-section creator">
                 ${corners}
                 ${B > 0 ? `
                 <div class="report-text">
@@ -3141,7 +3158,7 @@
         // Use the same reader card on its own or as the second page.
         const readerContent = `
             <div class="page-label">📖 Reader Report</div>
-            <div class="report-section reader" style="flex: 1;">
+            <div class="report-section reader">
                 ${corners}
                 <div class="report-text">
                     <span class="report-emoji">📚</span> In ${year}, you read <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> works</span> totaling <span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> words</span>!

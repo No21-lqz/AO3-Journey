@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.14
+// @version      1.0.15
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -1370,6 +1370,23 @@
             margin: 14px 0;
         }
         
+        /* Stretch both frames to the taller page. Only body rows share the
+           spare space, so the closing line stays at the bottom even after reflow.
+           Single reports and PNG clones keep their independent sizing. */
+        #journey-wrapper:not(.export-mode) .report-carousel[data-pages="2"] .report-page,
+        #journey-wrapper:not(.export-mode) .report-carousel[data-pages="2"] .report-section {
+            display: flex;
+            flex-direction: column;
+        }
+        #journey-wrapper:not(.export-mode) .report-carousel[data-pages="2"] .report-section,
+        #journey-wrapper:not(.export-mode) .report-carousel[data-pages="2"] .report-text:not(.report-closing) {
+            flex: 1 0 auto;
+        }
+        /* Adjacent margins no longer collapse inside a flex column. */
+        #journey-wrapper:not(.export-mode) .report-carousel[data-pages="2"] .report-text + .report-divider {
+            margin-top: 0 !important;
+        }
+
         /* The track is as tall as its longest page. Keep one footer below it. */
         .report-footer {
             text-align: center;
@@ -3583,7 +3600,7 @@
         const diamond = '<span aria-hidden="true" class="report-diamond"></span>';
         const creatorContent = hasCreatorData ? `
             <div class="page-label">✍️ 创作者报告</div>
-            <div class="report-section creator" style="flex: 1;">
+            <div class="report-section creator">
                 ${corners}
                 ${B > 0 ? `
                 <div class="report-text">
@@ -3635,7 +3652,7 @@
         // Use the same reader card on its own or as the second page.
         const readerContent = `
             <div class="page-label">📖 阅读者报告</div>
-            <div class="report-section reader" style="flex: 1;">
+            <div class="report-section reader">
                 ${corners}
                 <div class="report-text">
                     <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight amber">${L}</span> 本</span>《红楼梦》

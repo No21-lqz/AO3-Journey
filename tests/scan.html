@@ -302,6 +302,26 @@ async function run(script) {
         const q = selector => document.querySelector(selector);
         q('#confirm-yes-btn').click();
         const carousel = q('.report-carousel');
+        // Test both directions of uneven content, including reflow after opening.
+        const overlay = q('#journey-overlay');
+        const previousDisplay = overlay.style.display;
+        overlay.style.display = 'flex';
+        const cards = Array.from(carousel.querySelectorAll('.report-section'));
+        check(cards.length === 2 && carousel.querySelectorAll('.report-footer').length === 1, 'shared annual footer');
+        for (const card of cards) {
+            const extra = document.createTextNode('Long title with spaces '.repeat(40));
+            card.querySelector('.report-text').appendChild(extra);
+            const [a, b] = cards.map(el => el.getBoundingClientRect());
+            const [x, y] = cards.map(el => el.querySelector('.report-closing').getBoundingClientRect());
+            check(a.height > 0 && Math.abs(a.top - b.top) < 1 && Math.abs(a.bottom - b.bottom) < 1,
+                'equal annual frames');
+            check(Math.abs(x.bottom - y.bottom) < 1 && x.bottom <= a.bottom && y.bottom <= b.bottom &&
+                cards.every(el => el.scrollHeight <= el.clientHeight + 1) &&
+                a.bottom <= carousel.querySelector('.report-footer').getBoundingClientRect().top,
+                'aligned closing lines without clipping');
+            extra.remove();
+        }
+        overlay.style.display = previousDisplay;
         carousel.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 350 }));
         document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 350 }));
         check(q('.page-dot.active').dataset.page === '1', 'single click keeps creator card');
