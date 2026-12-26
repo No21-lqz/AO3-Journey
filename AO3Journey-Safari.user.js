@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.0
+// @version      1.0.13
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -16,21 +16,44 @@
     'use strict';
 
     // ==================== CONFIGURATION ====================
+    // Keep screen styles and the solid colors used by html2canvas in sync.
+    const THEME = {
+        cream: '#fff9e5',
+        paper: '#fffefa',
+        peach: '#fff2e5',
+        butter: '#fff9e3',
+        honey: '#ffdc80',
+        orange: '#f47a35',
+        gold: '#e6a126',
+        accent: '#a63910',
+        ink: '#482c1d',
+        muted: '#765538',
+        line: '#ebd6a1'
+    };
+
+    // 2026 annual report only. Numbered year summaries keep their own palette.
+    const REPORT = {
+        red: '#990000',
+        gold: '#94600d',
+        frame: '#d8b468',
+        rule: '#dfc185',
+        badgeText: '#ffe7a4',
+        badge: 'linear-gradient(100deg, #870a11, #ac151c, #870a11)'
+    };
+
+    const SCAN_FORMAT = 2; // Work-linked comments and strict AO3 rating data.
     const CONFIG = {
+        REPORT_YEAR: 2026,
         REQUEST_DELAY: 1300, // Delay between requests (ms) to respect AO3's servers
-        MAX_INBOX_PAGES: 100, // Maximum inbox pages to scan
+        OVERLAP_COUNT: 8, // Consecutive matching entries before reusing older activity
         DEBUG_MODE: false, // Set to true to see detailed logs in console
-        CACHE_KEY: 'ao3_journey_cache', // localStorage key for cached data
-        CACHE_VERSION: 4, // Increment this to invalidate old caches (v4: fixed Set serialization bug - works now uses Array)
-        PROGRESS_KEY: 'ao3_journey_progress', // localStorage key for scan progress
-        SAVE_INTERVAL: 5, // Save progress every N pages
     };
     
     // Export configuration - Fixed dimensions for consistent export
     // Output: 1242px × 1660px fixed size
     const EXPORT_CONFIG = {
         scale: 2,                    // 2x for retina quality
-        backgroundColor: '#ffffff',
+        backgroundColor: THEME.paper,
         imageType: 'image/png',
         
         // Annual Report fixed dimensions - 1242px × 1660px output
@@ -47,7 +70,7 @@
                 header: '15px',      // Header margin bottom (more space before page label)
             },
             font: {
-                year: '62px',        // 2025 - enlarged 120%
+                year: '62px',        // Year - enlarged 120%
                 subtitle: '26px',    // 年度报告 - enlarged 120%
                 userInfo: '20px',    // Username, 这是你在AO3的第X年 - enlarged 120%
                 pageLabel: '22px',   // 阅读者报告 / 创作者报告
@@ -59,10 +82,10 @@
                 blessing: '22px',    // Footer blessing font size
             },
             colors: {
-                background: '#fff5f5',   // Light pink background
-                text: '#111',            // Main text color
-                accent: '#990000',       // Dark red accent
-                divider: 'rgba(153,0,0,0.35)', // Divider color
+                background: THEME.cream,   // Cream background
+                text: THEME.ink,            // Main text color
+                accent: REPORT.red,         // AO3 red
+                divider: 'rgba(173, 79, 12, 0.35)', // Divider color
             },
             borderRadius: '12px',    // Section border radius
             dividerHeight: '2px',    // Divider line height
@@ -70,9 +93,7 @@
         
         // Year View - dynamic height based on content
         yearView: {
-            width: 540,              // 540px × 2 scale = 1080px output
-            padding: '15px',
-            backgroundColor: '#ffffff',
+            width: 540,
             scale: 3,                // Higher scale for sharper export
             // Height is dynamic - calculated from content
         },
@@ -89,7 +110,7 @@
     function applyAnnualReportExportStyles(clonedDoc, currentPageNum) {
         const cfg = EXPORT_CONFIG.annualReport;
         
-        // Fix container - fixed size 1242px × 1660px (at 2x scale), flex-start layout with auto-margin footer
+        // Start at 1242 × 1660. fitAnnualExport handles longer reports.
         const container = clonedDoc.querySelector('.annual-report-container');
         if (container) {
             container.style.cssText = `
@@ -109,43 +130,8 @@
                 box-sizing: border-box !important;
                 position: relative !important;
             `;
-            
-            // FIRST: Mark the correct page as export-active BEFORE cloning footer
-            clonedDoc.querySelectorAll('.report-page').forEach(page => {
-                if (page.dataset.page === currentPageNum) {
-                    page.classList.add('export-active');
-                } else {
-                    page.classList.remove('export-active');
-                }
-            });
-            
-            // Hide all footers inside report-pages
-            clonedDoc.querySelectorAll('.report-page .report-footer').forEach(f => {
-                f.style.cssText = 'display: none !important;';
-            });
-            
-            // NOW clone footer from the correctly marked active page
-            const activePage = clonedDoc.querySelector('.report-page.export-active');
-            const footer = activePage ? activePage.querySelector('.report-footer') : 
-                          clonedDoc.querySelector('.report-footer');
-            
-            if (footer) {
-                const footerClone = footer.cloneNode(true);
-                container.appendChild(footerClone);
-                footerClone.style.cssText = `
-                    display: block !important;
-                    flex-shrink: 0 !important;
-                    width: 100% !important;
-                    text-align: center !important;
-                    padding: 0 !important;
-                    margin-top: auto !important;
-                    margin-bottom: 0 !important;
-                    margin-left: 0 !important;
-                    margin-right: 0 !important;
-                `;
-            }
         }
-        
+
         // Fix wrapper
         const wrapper = clonedDoc.querySelector('.annual-report-wrapper');
         if (wrapper) {
@@ -167,7 +153,7 @@
             `;
         }
         
-        // Fix year title (2025) - slightly smaller
+        // Fix year title - slightly smaller
         clonedDoc.querySelectorAll('.report-year').forEach(el => {
             el.style.cssText = `
                 font-size: ${cfg.font.year} !important;
@@ -183,7 +169,7 @@
         clonedDoc.querySelectorAll('.report-subtitle').forEach(el => {
             el.style.cssText = `
                 font-size: ${cfg.font.subtitle} !important;
-                color: #666 !important;
+                color: ${REPORT.gold} !important;
                 letter-spacing: 6px !important;
                 margin-bottom: 15px !important;
             `;
@@ -194,19 +180,19 @@
             el.style.cssText = `
                 font-size: ${cfg.font.userInfo} !important;
                 padding: 10px 20px !important;
-                background: ${cfg.colors.accent} !important;
-                color: #fff !important;
+                background: ${REPORT.badge} !important;
+                color: ${REPORT.badgeText} !important;
                 border-radius: 25px !important;
                 margin-bottom: 15px !important;
                 text-align: center !important;
             `;
         });
         
-        // Fix years-badge number to be WHITE (not red)
+        // Keep the number legible on the red badge
         clonedDoc.querySelectorAll('.years-badge .report-number').forEach(el => {
             el.style.cssText = `
-                color: #fff !important;
-                -webkit-text-fill-color: #fff !important;
+                color: ${REPORT.badgeText} !important;
+                -webkit-text-fill-color: ${REPORT.badgeText} !important;
                 font-weight: 700 !important;
                 font-size: 1.3em !important;
             `;
@@ -262,18 +248,18 @@
         // Fix sections - internal cards with natural height, compact spacing
         clonedDoc.querySelectorAll('.report-section').forEach(el => {
             el.style.cssText = `
-                background: #ffffff !important;
+                background: ${THEME.paper} !important;
                 background-image: none !important;
                 padding: 10px 10px !important;
                 border-radius: ${cfg.borderRadius} !important;
                 margin-bottom: 8px !important;
-                box-shadow: 3px 3px 10px rgba(0, 0, 0, 0.12) !important;
+                box-shadow: 3px 3px 10px rgba(126, 73, 10, 0.12) !important;
                 overflow: hidden !important;
                 flex: none !important;
             `;
         });
         
-        // Fix text elements - reduced line height + hanging indent for emoji + smaller paragraph gap
+        // Use compact paragraph spacing, preserving the shared icon gutter.
         clonedDoc.querySelectorAll('.report-text').forEach(el => {
             el.style.cssText = `
                 font-size: ${cfg.font.text} !important;
@@ -282,8 +268,6 @@
                 text-align: left !important;
                 margin-bottom: 4px !important;
                 word-break: break-word !important;
-                padding-left: 1.5em !important;
-                text-indent: -1.5em !important;
             `;
         });
         
@@ -297,7 +281,7 @@
         clonedDoc.querySelectorAll('.report-divider').forEach(el => {
             el.style.cssText = `
                 height: 1px !important;
-                background: linear-gradient(90deg, transparent, rgba(153,0,0,0.25), transparent) !important;
+                background: linear-gradient(90deg, transparent, ${REPORT.rule}, transparent) !important;
                 margin: 6px 0 !important;
                 display: block !important;
                 border: none !important;
@@ -309,9 +293,9 @@
             el.style.cssText = `font-size: ${cfg.font.highlight} !important; font-weight: 700 !important;`;
         });
         
-        // Fix report-number but EXCLUDE the one inside years-badge (should stay white)
+        // Fix report-number but EXCLUDE the one inside years-badge
         clonedDoc.querySelectorAll('.report-number').forEach(el => {
-            // Skip if inside years-badge - should remain WHITE
+            // Skip if inside years-badge
             if (el.closest('.years-badge')) {
                 return;
             }
@@ -322,26 +306,11 @@
             `;
         });
         
-        // Fix footer (the cloned one at container level) - margin-top: auto pushes to bottom
-        clonedDoc.querySelectorAll('.annual-report-container > .report-footer').forEach(el => {
-            el.style.cssText = `
-                display: block !important;
-                flex-shrink: 0 !important;
-                width: 100% !important;
-                text-align: center !important;
-                padding: 0 !important;
-                margin-top: auto !important;
-                margin-bottom: 0 !important;
-                margin-left: 0 !important;
-                margin-right: 0 !important;
-            `;
-        });
-        
         // Fix decoration (stars)
         clonedDoc.querySelectorAll('.report-decoration').forEach(el => {
             el.style.cssText = `
                 font-size: 16px !important;
-                color: rgba(153, 0, 0, 0.4) !important;
+                color: #b48327 !important;
                 margin-bottom: 6px !important;
                 letter-spacing: 8px !important;
                 display: block !important;
@@ -359,7 +328,7 @@
         });
         
         clonedDoc.querySelectorAll('.report-quote').forEach(el => {
-            el.style.cssText = `font-size: ${cfg.font.quote} !important; color: #444 !important; font-style: italic !important; margin-bottom: 10px !important;`;
+            el.style.cssText = `font-size: ${cfg.font.quote} !important; color: ${THEME.ink} !important; font-style: italic !important; margin-bottom: 10px !important;`;
         });
         
         clonedDoc.querySelectorAll('.report-blessing').forEach(el => {
@@ -384,274 +353,17 @@
         const swipeHint = clonedDoc.querySelector('.swipe-hint');
         if (swipeHint) swipeHint.style.display = 'none';
         
-        // Check if content overflows and shrink text if needed
-        shrinkTextIfOverflow(clonedDoc, cfg);
-    }
-    
-    /**
-     * Shrink text if content overflows the container
-     * @param {Document} clonedDoc - The cloned document
-     * @param {Object} cfg - EXPORT_CONFIG.annualReport
-     */
-    function shrinkTextIfOverflow(clonedDoc, cfg) {
-        const container = clonedDoc.querySelector('.annual-report-container');
-        if (!container) return;
-        
-        // Available height = container height - top padding - bottom padding
-        // Padding is '30px 12px 20px 12px' (top right bottom left)
-        const availableHeight = cfg.height - 30 - 20; // 830 - 30 - 20 = 780px
-        
-        // Get content height (header + carousel + footer)
-        const header = container.querySelector('.report-header');
-        const carousel = container.querySelector('.report-carousel');
-        const footer = container.querySelector('.annual-report-container > .report-footer') || 
-                       container.querySelector('.report-footer');
-        
-        const headerHeight = header ? header.offsetHeight : 0;
-        const carouselHeight = carousel ? carousel.scrollHeight : 0;
-        const footerHeight = footer ? footer.offsetHeight : 0;
-        
-        const totalContentHeight = headerHeight + carouselHeight + footerHeight;
-        
-        debugLog(`Export content check: available=${availableHeight}px, content=${totalContentHeight}px`);
-        
-        // If content fits, no need to shrink
-        if (totalContentHeight <= availableHeight) {
-            debugLog('Content fits, no shrinking needed');
-            return;
-        }
-        
-        // Calculate shrink ratio (minimum 0.75 to maintain readability)
-        const overflowRatio = availableHeight / totalContentHeight;
-        const shrinkRatio = Math.max(0.75, overflowRatio);
-        
-        debugLog(`Content overflow! Shrinking by ratio: ${shrinkRatio.toFixed(2)}`);
-        
-        // Shrink text elements
-        const originalTextSize = parseFloat(cfg.font.text) || 19;
-        const originalLineHeight = parseFloat(cfg.font.lineHeight) || 1.5;
-        const newTextSize = Math.floor(originalTextSize * shrinkRatio);
-        const newLineHeight = Math.max(1.3, originalLineHeight * shrinkRatio);
-        
-        clonedDoc.querySelectorAll('.report-text').forEach(el => {
-            el.style.fontSize = `${newTextSize}px`;
-            el.style.lineHeight = `${newLineHeight}`;
-            el.style.marginBottom = `${Math.floor(4 * shrinkRatio)}px`;
-        });
-        
-        // Shrink section padding
-        clonedDoc.querySelectorAll('.report-section').forEach(el => {
-            el.style.padding = `${Math.floor(10 * shrinkRatio)}px ${Math.floor(10 * shrinkRatio)}px`;
-            el.style.marginBottom = `${Math.floor(8 * shrinkRatio)}px`;
-        });
-        
-        // Shrink dividers
-        clonedDoc.querySelectorAll('.report-divider').forEach(el => {
-            el.style.margin = `${Math.floor(6 * shrinkRatio)}px 0`;
-        });
-        
-        // Shrink page label
-        const originalPageLabel = parseFloat(cfg.font.pageLabel) || 22;
-        clonedDoc.querySelectorAll('.page-label').forEach(el => {
-            el.style.fontSize = `${Math.floor(originalPageLabel * shrinkRatio)}px`;
-            el.style.marginBottom = `${Math.floor(8 * shrinkRatio)}px`;
-        });
-        
-        debugLog(`Text shrunk: ${originalTextSize}px → ${newTextSize}px`);
-    }
-    
-    // Apply fixed export styles for year view - 1080px width, dynamic height
-    function applyYearViewExportStyles(clonedDoc, width, height) {
-        const cfg = EXPORT_CONFIG.yearView;
-        
-        // Since we're capturing .year-view.active directly, we need to style it as the root
-        const activeYearView = clonedDoc.querySelector('.year-view.active');
-        if (activeYearView) {
-            activeYearView.style.cssText = `
-                display: block !important;
-                visibility: visible !important;
-                background: #ffffff !important;
-                background-image: none !important;
-                background-color: #ffffff !important;
-                padding: 15px !important;
-                opacity: 1 !important;
-                width: ${width}px !important;
-                max-width: ${width}px !important;
-                min-height: ${height}px !important;
-                box-sizing: border-box !important;
-                overflow: visible !important;
-                height: auto !important;
-                max-height: none !important;
-            `;
-        }
-        
-        // Fix section cards - solid backgrounds, no gradients
-        clonedDoc.querySelectorAll('.section-card').forEach(el => {
-            let bgColor = '#ffffff';
-            let borderColor = '#e0e0e0';
-            if (el.classList.contains('creator')) {
-                bgColor = '#fffafa';
-                borderColor = '#990000';
-            } else if (el.classList.contains('reader')) {
-                bgColor = '#f8fffd';
-                borderColor = '#2a9d8f';
-            }
-            
-            el.style.cssText = `
-                background: ${bgColor} !important;
-                background-image: none !important;
-                opacity: 1 !important;
-                box-shadow: 3px 3px 10px rgba(0, 0, 0, 0.08) !important;
-                width: 100% !important;
-                box-sizing: border-box !important;
-                margin-bottom: 15px !important;
-                border-radius: 12px !important;
-                padding: 15px !important;
-                overflow: visible !important;
-                border-left: 4px solid ${borderColor} !important;
-            `;
-        });
-        
-        // Fix section titles - color based on parent card type
-        clonedDoc.querySelectorAll('.section-title').forEach(el => {
-            let titleColor = '#333';
-            const parentCard = el.closest('.section-card');
-            if (parentCard) {
-                if (parentCard.classList.contains('creator')) {
-                    titleColor = '#990000';
-                } else if (parentCard.classList.contains('reader')) {
-                    titleColor = '#2a9d8f';
-                }
-            }
-            el.style.cssText = `
-                font-size: 16px !important;
-                font-weight: 700 !important;
-                color: ${titleColor} !important;
-                margin-bottom: 12px !important;
-            `;
-        });
-        
-        // Fix stats grid
-        clonedDoc.querySelectorAll('.stats-grid').forEach(el => {
-            el.style.cssText = `
-                display: grid !important;
-                grid-template-columns: repeat(2, 1fr) !important;
-                gap: 10px !important;
-                margin-bottom: 15px !important;
-            `;
-        });
-        
-        // Fix stat boxes - solid equivalent of rgba(0,0,0,0.04)
-        clonedDoc.querySelectorAll('.stat-box').forEach(el => {
-            el.style.cssText = `
-                background: #f5f5f5 !important;
-                background-image: none !important;
-                opacity: 1 !important;
-                border-radius: 12px !important;
-                padding: 15px !important;
-                text-align: center !important;
-            `;
-        });
-        
-        // Fix stat labels - match original #555
-        clonedDoc.querySelectorAll('.stat-label').forEach(el => {
-            el.style.cssText = `
-                font-size: 12px !important;
-                color: #555 !important;
-                text-transform: uppercase !important;
-                letter-spacing: 0.5px !important;
-                margin-bottom: 6px !important;
-                font-weight: 600 !important;
-            `;
-        });
-        
-        // Fix stat values - match original #111
-        clonedDoc.querySelectorAll('.stat-value').forEach(el => {
-            el.style.cssText = `
-                font-size: 28px !important;
-                font-weight: 700 !important;
-                color: #111 !important;
-                line-height: 1 !important;
-            `;
-        });
-        
-        // Fix subsection labels
-        clonedDoc.querySelectorAll('.subsection-label').forEach(el => {
-            el.style.cssText = `
-                font-size: 13px !important;
-                font-weight: 600 !important;
-                color: #555 !important;
-                margin: 15px 0 8px 0 !important;
-            `;
-        });
-        
-        // Fix list items - no card, just border-bottom
-        clonedDoc.querySelectorAll('.list-item').forEach(el => {
-            el.style.cssText = `
-                background: transparent !important;
-                background-image: none !important;
-                opacity: 1 !important;
-                padding: 8px 0 !important;
-                border-radius: 0 !important;
-                margin-bottom: 0 !important;
-                display: flex !important;
-                justify-content: space-between !important;
-                align-items: center !important;
-                border: none !important;
-                border-bottom: 1px solid #eee !important;
-            `;
-        });
-        
-        // Fix list item titles - match original #111
-        clonedDoc.querySelectorAll('.list-item-title, .work-link').forEach(el => {
-            el.style.cssText = `
-                font-size: 13px !important;
-                color: #111 !important;
-                font-weight: 600 !important;
-                text-decoration: none !important;
-                flex: 1 !important;
-                overflow: hidden !important;
-                text-overflow: ellipsis !important;
-            `;
-        });
-        
-        // Fix list item values - color based on parent card type
-        clonedDoc.querySelectorAll('.list-item-value').forEach(el => {
-            let valueColor = '#990000'; // default
-            const parentCard = el.closest('.section-card');
-            if (parentCard && parentCard.classList.contains('reader')) {
-                valueColor = '#2a9d8f';
-            }
-            el.style.cssText = `
-                font-size: 12px !important;
-                color: ${valueColor} !important;
-                font-weight: 600 !important;
-                margin-left: 10px !important;
-                white-space: nowrap !important;
-            `;
-        });
-        
-        // Hide elements that shouldn't be in export
-        clonedDoc.querySelectorAll('.year-view:not(.active), .annual-report-view, .report-confirm-view').forEach(el => {
-            el.style.cssText = 'display: none !important; height: 0 !important; overflow: hidden !important;';
-        });
-        
-        // Hide header, tabs, buttons
-        ['journey-header', 'year-tabs', 'journey-header-buttons', 'annual-report-banner'].forEach(id => {
-            const el = clonedDoc.getElementById(id);
-            if (el) el.style.display = 'none';
-        });
     }
 
     // ==================== STATE ====================
+    let lastRequest = 0;
     let isScanning = false; 
     let yearlyStats = {};
     let allWorksDebug = []; // Store all works with their parsed dates for debugging
     let hasConfirmedAnnualReport = false; // Track if user has already seen confirmation
-    let isIncrementalScan = false; // Track if this is a partial scan (using cache)
-    let cachedYears = []; // Years loaded from cache
-    let processedWorkUrls = new Set(); // Track processed work URLs to prevent duplication
-    
+    let completedUser = null;
+    let displayedAt = null;
+
     // Tags to exclude from "other tags" (these are archive warnings, not tropes)
     const ARCHIVE_WARNINGS = [
         "Creator Chose Not To Use Archive Warnings",
@@ -668,13 +380,13 @@
             position: fixed;
             bottom: 20px;
             right: 20px;
-            background: linear-gradient(135deg, #990000 0%, #660000 100%);
-            color: white;
+            background: linear-gradient(115deg, #ffe995, #ffad61);
+            color: ${THEME.ink};
             border: 2px solid rgba(255,255,255,0.3);
             padding: 14px 24px;
             border-radius: 50px;
             font-weight: bold;
-            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+            box-shadow: 0 4px 20px rgba(159, 74, 14, 0.25);
             z-index: 999999;
             cursor: pointer;
             font-size: 15px;
@@ -684,7 +396,7 @@
         }
         #floating-journey-btn:hover {
             transform: translateY(-2px);
-            box-shadow: 0 6px 25px rgba(0,0,0,0.6);
+            box-shadow: 0 6px 25px rgba(159, 74, 14, 0.32);
         }
         
         /* Mobile: Slightly smaller button, keep bottom-right position */
@@ -703,22 +415,15 @@
             left: 0;
             width: 100vw;
             height: 100vh;
-            height: -webkit-fill-available; /* iOS Safari fix */
-            background: radial-gradient(ellipse at center, 
-                rgba(249, 249, 249, 1) 0%,
-                rgba(249, 249, 249, 1) 50%,
-                rgba(249, 249, 249, 0.97) 60%,
-                rgba(249, 249, 249, 0.9) 70%,
-                rgba(249, 249, 249, 0.75) 80%,
-                rgba(249, 249, 249, 0.5) 90%,
-                rgba(249, 249, 249, 0.2) 100%
-            );
+            height: var(--journey-height, -webkit-fill-available);
+            height: 100dvh; /* Follow the visible area as Safari's toolbars move. */
+            background: radial-gradient(ellipse at center, ${THEME.paper} 10%, ${THEME.cream} 74%, #ffefc8 100%);
             z-index: 1000000;
             display: none;
             flex-direction: column;
             align-items: center;
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
-            color: #111;
+            color: ${THEME.ink};
             overflow-y: scroll; /* Changed from auto to scroll */
             overflow-x: hidden;
             -webkit-overflow-scrolling: touch;
@@ -729,13 +434,60 @@
             touch-action: pan-y; /* Allow vertical scrolling */
         }
         
+        #journey-preview[open] {
+            display: flex;
+            flex-direction: column;
+            position: fixed;
+            top: 0;
+            left: 0;
+            z-index: 1000001;
+            box-sizing: border-box;
+            width: 100%;
+            max-width: none;
+            height: var(--journey-height, 100vh);
+            height: 100dvh;
+            max-height: none;
+            margin: 0;
+            padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+                     max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+            border: 0;
+            background: ${THEME.cream};
+            color: ${THEME.ink};
+            text-align: center;
+            font: 15px/1.4 -apple-system, system-ui, sans-serif;
+        }
+        #journey-preview button {
+            min-height: 44px;
+            margin: 4px;
+            padding: 6px 16px;
+            font: inherit;
+            color: ${THEME.ink};
+            border: 0;
+            border-radius: 12px;
+            background: ${THEME.honey};
+        }
+        #journey-preview .preview-scroll {
+            min-height: 0;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            -webkit-overflow-scrolling: touch;
+        }
+        #journey-preview img {
+            display: block;
+            width: 100%;
+            max-width: 650px;
+            height: auto;
+            margin: 0 auto;
+            -webkit-touch-callout: default;
+        }
+
         #journey-wrapper {
             width: 100%;
             max-width: 650px;
             margin: 80px auto 20px auto;
-            background: rgba(255, 255, 255, 0.98);
+            background: ${THEME.paper};
             border-radius: 20px;
-            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.15);
+            box-shadow: 0 10px 40px rgba(126, 73, 10, 0.15);
             min-height: min-content;
         }
         
@@ -772,6 +524,27 @@
             display: none;
         }
         
+        #journey-sync, #journey-sync-step {
+            color: ${THEME.muted};
+            font-size: 12px;
+            line-height: 1.45;
+            overflow-wrap: anywhere;
+        }
+        #journey-recheck {
+            background: none !important;
+            border: 0 !important;
+            box-shadow: none !important;
+            padding: 4px !important;
+            color: ${THEME.accent} !important;
+            font-size: 12px !important;
+            text-decoration: underline !important;
+            cursor: pointer;
+        }
+        #journey-recheck[hidden] { display: none !important; }
+        #journey-sync-step:not(:empty)::before {
+            content: ' · ';
+        }
+
         #journey-header-buttons {
             display: flex;
             justify-content: flex-end;
@@ -781,7 +554,7 @@
         }
         
         #journey-title {
-            color: #990000;
+            color: ${THEME.accent};
             margin: 0;
             font-family: 'Times New Roman', Times, serif;
             font-size: 1.4em;
@@ -824,10 +597,10 @@
         #close-journey,
         #export-journey,
         #refresh-journey {
-            background: #990000 !important;
-            background-color: #990000 !important;
+            background: #ffe9a7 !important;
+            background-color: #ffe9a7 !important;
             background-image: none !important;
-            color: #ffffff !important;
+            color: ${THEME.ink} !important;
             border: none !important;
             border-color: transparent !important;
             padding: 10px 20px !important;
@@ -852,9 +625,9 @@
         #refresh-journey:hover,
         #refresh-journey:active,
         #refresh-journey:focus {
-            background: #bb0000 !important;
-            background-color: #bb0000 !important;
-            color: #ffffff !important;
+            background: ${THEME.honey} !important;
+            background-color: ${THEME.honey} !important;
+            color: ${THEME.ink} !important;
         }
         #export-journey,
         #refresh-journey {
@@ -865,7 +638,10 @@
         #refresh-journey.visible {
             display: inline-block;
         }
-        #export-journey:disabled,
+        #export-journey:disabled {
+            opacity: 1 !important;
+            cursor: wait !important;
+        }
         #refresh-journey:disabled {
             opacity: 0.6 !important;
             cursor: wait !important;
@@ -889,8 +665,8 @@
         .annual-report-tab {
             display: inline-block;
             padding: 12px 28px !important;
-            background: linear-gradient(135deg, #990000 0%, #cc3333 50%, #990000 100%) !important;
-            color: white !important;
+            background: ${REPORT.badge} !important;
+            color: ${REPORT.badgeText} !important;
             border: none !important;
             border-radius: 25px !important;
             font-weight: 700 !important;
@@ -898,14 +674,14 @@
             cursor: pointer;
             -webkit-animation: tabGlow 2s ease-in-out infinite;
             animation: tabGlow 2s ease-in-out infinite;
-            box-shadow: 0 4px 15px rgba(153, 0, 0, 0.3);
+            box-shadow: 0 4px 15px rgba(173, 79, 12, 0.3);
             transition: all 0.2s ease;
             -webkit-tap-highlight-color: transparent;
         }
         
         .annual-report-tab:hover {
             transform: translateY(-2px);
-            box-shadow: 0 6px 20px rgba(153, 0, 0, 0.4);
+            box-shadow: 0 6px 20px rgba(173, 79, 12, 0.4);
         }
         
         /* Mobile: smaller annual tab */
@@ -938,9 +714,9 @@
         
         .year-tab {
             padding: 10px 18px;
-            background: #fff;
-            color: #666;
-            border: 1px solid #ddd;
+            background: ${THEME.paper};
+            color: ${THEME.muted};
+            border: 1px solid ${THEME.line};
             border-radius: 25px;
             cursor: pointer;
             font-size: 14px;
@@ -949,13 +725,13 @@
             -webkit-tap-highlight-color: transparent;
         }
         .year-tab:hover {
-            background: #f5f5f5;
-            color: #333;
+            background: ${THEME.butter};
+            color: ${THEME.ink};
         }
         .year-tab.active {
-            background: linear-gradient(135deg, #990000 0%, #cc0000 100%);
-            color: white;
-            border-color: #990000;
+            background: linear-gradient(125deg, ${THEME.honey}, #ffad61);
+            color: ${THEME.ink};
+            border-color: #ce651d;
         }
         
         #journey-content {
@@ -977,17 +753,10 @@
             display: none;
             -webkit-animation: fadeIn 0.3s ease;
             animation: fadeIn 0.3s ease;
-            padding-bottom: 20px;
             touch-action: pan-y; /* Allow vertical scrolling */
         }
         .year-view.active {
             display: block;
-        }
-        
-        @media (max-width: 600px) {
-            .year-view {
-                padding-bottom: 10px;
-            }
         }
         
         @-webkit-keyframes fadeIn {
@@ -999,126 +768,176 @@
             to { opacity: 1; transform: translateY(0); }
         }
         
-        .section-card {
-            background: #fff;
-            padding: 20px;
-            border-radius: 16px;
-            border: 1px solid #e0e0e0;
-            margin-bottom: 15px;
+        /* Numbered years keep the red and teal palette, independent of the annual report. */
+        .year-view .section-card {
+            --year-accent: #990000;
+            --year-ink: #9b1c23;
+            --year-line: #f0d8d8;
+            --year-tint: #fff0f0;
+            background: #fffafa;
+            color: #28242a;
+            padding: 14px 15px 15px;
+            margin-bottom: 12px;
+            border: 1px solid var(--year-line);
+            border-top: 4px solid var(--year-accent);
+            border-radius: 14px;
             box-sizing: border-box;
-            box-shadow: 4px 4px 12px rgba(0, 0, 0, 0.1);
+            font-variant-numeric: tabular-nums;
         }
-        .section-card:last-child {
-            margin-bottom: 0;
+        .year-view .section-card.reader {
+            --year-accent: #2a9d8f;
+            --year-ink: #116f66;
+            --year-line: #d0e9e4;
+            --year-tint: #e5f6f1;
+            background: #f8fffd;
         }
-        .section-card.creator {
-            border-left: 4px solid #990000;
-            background: linear-gradient(135deg, #fff 0%, #fff5f5 100%);
-        }
-        .section-card.reader {
-            border-left: 4px solid #2a9d8f;
-            background: linear-gradient(135deg, #fff 0%, #f5fffd 100%);
-        }
-        
-        .section-title {
-            font-size: 16px;
-            font-weight: 700;
-            text-transform: none;
-            letter-spacing: 0.5px;
-            margin: 0 0 20px 0;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-        .section-card.creator .section-title { color: #990000; }
-        .section-card.reader .section-title { color: #2a9d8f; }
-        
-        .stats-grid {
-            display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 15px;
-            margin-bottom: 25px;
-        }
-        
-        .stat-box {
-            background: rgba(0,0,0,0.04);
-            padding: 15px;
-            border-radius: 12px;
-        }
-        .stat-label {
-            font-size: 12px;
-            color: #555;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            margin-bottom: 6px;
-            font-weight: 600;
-        }
-        .stat-value {
-            font-size: 28px;
-            font-weight: 700;
-            color: #111;
-            line-height: 1;
-        }
-        
-        .subsection-label {
-            font-size: 14px;
-            font-weight: 600;
-            color: #444;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            margin: 20px 0 10px 0;
-            padding-top: 15px;
-            border-top: 1px solid #eee;
-        }
-        .subsection-label:first-of-type {
-            margin-top: 0;
-            padding-top: 0;
-            border-top: none;
-        }
-        
-        .list-item {
+        .year-view .section-card:last-child { margin-bottom: 0; }
+        .year-view .section-title {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            padding: 10px 0;
-            border-bottom: 1px solid #eee;
-            font-size: 13px;
-        }
-        .list-item:last-child {
-            border-bottom: none;
-        }
-        
-        .list-item-title {
-            color: #111;
-            font-weight: 600;
-            flex: 1;
-            margin-right: 10px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        
-        .list-item-value {
-            color: #990000;
+            font-family: inherit;
             font-weight: 700;
+            font-size: 21px;
+            line-height: 1.35;
+            color: var(--year-accent);
+            margin: 0 0 11px;
+            padding: 0;
+            border: 0;
+            background: none;
+            text-transform: none;
+        }
+        .year-view .year-heading {
+            justify-content: flex-end;
+            text-align: right;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+            min-width: 0;
+            overflow-wrap: anywhere;
+        }
+        .year-view .year-heading small {
+            order: -1;
+            margin-right: 10px;
+            font-size: 14px;
+            font-weight: 500;
+            color: #615b60;
+        }
+        .year-view .year-brand {
+            display: flex;
+            flex: none;
+            align-items: center;
+            margin-right: 8px;
+            font: 16px/1.2 Georgia, serif;
+            color: #900;
             white-space: nowrap;
         }
-        .section-card.reader .list-item-value {
-            color: #2a9d8f;
+        .year-view .year-brand img { width: 32px; height: 22px; margin: 0 5px 0 0; }
+
+        .year-view .stats-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1.22fr) minmax(0, 1.2fr) minmax(0, 1fr);
+            padding: 10px 0;
+            border-radius: 9px;
+            background: var(--year-tint);
         }
-        
-        .work-link {
-            color: #111 !important;
-            font-weight: 600;
+        .year-view .stat-box { display: flex; flex-direction: column; text-align: center; padding: 1px 2px; overflow-wrap: anywhere; }
+        .year-view .stat-box + .stat-box { border-left: 1px solid var(--year-line); }
+        .year-view .stat-label { font-size: 13px; line-height: 1.35; color: #4e4748; margin-bottom: 4px; }
+        .year-view .stat-value { margin-top: auto; font-size: 24px; font-weight: 700; line-height: 1.24; color: var(--year-ink); }
+        .year-view .stat-value.long-number { font-size: 18px; }
+        .year-view .subsection-label {
+            display: flex;
+            align-items: center;
+            margin: 6px 0 4px;
+            padding-top: 8px;
+            border-top: 1px solid var(--year-line);
+            color: var(--year-ink);
+            font-size: 18px;
+            font-weight: 700;
+            line-height: 1.5;
+        }
+        .year-view .stats-grid + .subsection-label { border-top: 0; margin-top: 4px; }
+        .year-view .subsection-label img { width: 17px; height: 17px; margin: 0 6px 0 0; }
+
+        /* Keep the counts together. Let even unbroken work names wrap in full. */
+        .year-view .list-item {
+            display: flex;
+            align-items: baseline;
+            flex-wrap: wrap;
+            font-size: 17px;
+            line-height: 1.45;
+            padding: 3px 0;
+        }
+        .year-view .list-item-title {
+            flex: 1 1 6em;
+            min-width: 0;
+            margin-right: 8px;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            font-weight: 500;
+            color: #28242a;
+        }
+        .year-view a.work-link {
+            color: #28242a !important;
+            background: none;
             text-decoration: none;
-            transition: color 0.2s;
+            border: 0;
         }
-        .work-link:hover {
-            color: #990000 !important;
+        .year-view a.work-link:hover { color: var(--year-ink) !important; text-decoration: underline; }
+        .year-view .list-item-value {
+            margin-left: auto;
+            font-size: 16px;
+            font-weight: 650;
+            color: var(--year-ink);
+            white-space: nowrap;
         }
-        
+        .year-view .list-item-value img { width: 15px; height: 15px; vertical-align: -1px; margin: 0 3px 0 0; }
+        .year-view .list-item-value img + img { margin-left: 9px; }
+        .year-view .year-tags { display: flex; flex-wrap: wrap; margin: 0 -3px -3px; }
+        .year-view .year-tags .list-item {
+            max-width: calc(100% - 6px);
+            box-sizing: border-box;
+            font-size: 14px;
+            padding: 4px 6px;
+            margin: 3px;
+            background: var(--year-tint);
+            border-radius: 6px;
+        }
+        .year-view .year-tags .list-item-title { flex: 0 1 auto; margin-right: 5px; }
+        .year-view .year-tags .list-item-value { font-size: 13px; }
+        .year-view .empty-state { padding: 6px 0; font-size: 14px; }
+
+        /* The export always has 540px available, even on a narrow phone. */
+        @media (max-width: 575px) {
+            .year-view:not(.year-export) .section-card { padding: 12px; }
+            .year-view:not(.year-export) .section-title { font-size: 18px; }
+            .year-view:not(.year-export) .year-heading small {
+                order: 1;
+                margin-right: 0;
+                flex-basis: 100%;
+                font-size: 13px;
+            }
+            .year-view:not(.year-export) .year-brand {
+                font-size: 13px;
+                margin-right: 6px;
+                white-space: normal;
+            }
+            .year-view:not(.year-export) .year-brand img { width: 24px; height: 17px; }
+            .year-view:not(.year-export) .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 9px; }
+            .year-view:not(.year-export) .stat-box:nth-child(3) { border: 0; }
+            .year-view:not(.year-export) .stat-value { font-size: 21px; }
+            .year-view:not(.year-export) .stat-value.long-number { font-size: 16px; }
+            .year-view:not(.year-export) .list-item { font-size: 16px; }
+            .year-view:not(.year-export) .list-item-value { font-size: 14px; }
+        }
+        @media (max-width: 419px) {
+            .year-view:not(.year-export) .year-brand-full { width: 5em; }
+            .year-view:not(.year-export) .section-title { font-size: clamp(15px, 4.5vw, 18px); }
+        }
+
         .empty-state {
-            color: #888;
+            color: ${THEME.muted};
             font-size: 12px;
             font-style: italic;
             padding: 10px 0;
@@ -1137,7 +956,7 @@
             font-size: 1.3em;
             font-weight: 700;
             margin-bottom: 20px;
-            color: #990000;
+            color: ${THEME.accent};
         }
         #progress-title .dots {
             display: inline-block;
@@ -1162,12 +981,12 @@
             100% { content: ''; }
         }
         #progress-status {
-            color: #666;
+            color: ${THEME.muted};
             font-size: 14px;
             margin-bottom: 15px;
         }
         #progress-bar-container {
-            background: #ddd;
+            background: ${THEME.line};
             border-radius: 10px;
             height: 8px;
             overflow: hidden;
@@ -1176,14 +995,14 @@
             max-width: 300px;
         }
         #progress-bar {
-            background: linear-gradient(90deg, #990000 0%, #cc3333 100%);
+            background: linear-gradient(90deg, ${THEME.gold}, ${THEME.orange});
             height: 100%;
             width: 0%;
             transition: width 0.3s ease;
             border-radius: 10px;
         }
         #progress-detail {
-            color: #888;
+            color: ${THEME.muted};
             font-size: 12px;
         }
         
@@ -1194,17 +1013,17 @@
         /* ==================== 年度报告 ANNUAL REPORT STYLES ==================== */
         
         @-webkit-keyframes tabGlow {
-            0%, 100% { box-shadow: 0 4px 15px rgba(153, 0, 0, 0.3); }
-            50% { box-shadow: 0 4px 25px rgba(204, 51, 51, 0.5); }
+            0%, 100% { box-shadow: 0 4px 15px rgba(173, 79, 12, 0.3); }
+            50% { box-shadow: 0 4px 25px rgba(239, 148, 25, 0.5); }
         }
         @keyframes tabGlow {
-            0%, 100% { box-shadow: 0 4px 15px rgba(153, 0, 0, 0.3); }
-            50% { box-shadow: 0 4px 25px rgba(204, 51, 51, 0.5); }
+            0%, 100% { box-shadow: 0 4px 15px rgba(173, 79, 12, 0.3); }
+            50% { box-shadow: 0 4px 25px rgba(239, 148, 25, 0.5); }
         }
         
         .annual-report-view {
             display: none;
-            font-family: 'Noto Serif SC', 'PingFang SC', 'Hiragino Sans GB', 'KaiTi', 'STKaiti', serif !important;
+            font-family: 'Noto Serif SC', 'Noto Serif CJK SC', 'PingFang SC', 'Hiragino Sans GB', 'KaiTi', 'STKaiti', serif !important;
             padding: 0 !important;
             margin: 0 !important;
             width: 100% !important;
@@ -1216,7 +1035,7 @@
             animation: fadeIn 0.5s ease;
         }
         
-        /* Desktop wrapper - clean white background */
+        /* Desktop wrapper */
         .annual-report-wrapper {
             width: 100%;
             min-height: 100%;
@@ -1228,20 +1047,13 @@
             align-items: flex-start;
             padding: 0;
             box-sizing: border-box;
-            background: #fff;
+            background: ${THEME.paper};
             touch-action: pan-y;
         }
         
-        /* Light red container - full width to match white background */
+        /* Full-width cream panel */
         .annual-report-container {
-            background: linear-gradient(180deg, 
-                #ffffff 0%, 
-                #fff8f8 10%, 
-                #fff5f5 25%, 
-                #fff0f0 50%, 
-                #fff5f5 75%, 
-                #fff8f8 90%, 
-                #ffffff 100%);
+            background: ${THEME.cream};
             padding: 8px 0 10px 0;
             position: relative;
             overflow: visible;
@@ -1272,7 +1084,7 @@
             font-family: 'Times New Roman', Times, serif;
             font-size: 11px;
             font-weight: normal;
-            color: #990000;
+            color: ${REPORT.red};
             line-height: 14px;
         }
         
@@ -1324,7 +1136,7 @@
             width: 10px;
             height: 10px;
             border-radius: 50%;
-            background: #ddd;
+            background: ${THEME.line};
             cursor: pointer;
             -webkit-transition: all 0.3s ease;
             transition: all 0.3s ease;
@@ -1334,19 +1146,19 @@
         }
         
         .page-dot.active {
-            background: #8B0000;
+            background: ${REPORT.red};
             -webkit-transform: scale(1.2);
             transform: scale(1.2);
         }
         
         .page-dot:hover {
-            background: #cc6666;
+            background: ${REPORT.gold};
         }
         
         /* Swipe hint */
         .swipe-hint {
             text-align: center;
-            color: #999;
+            color: ${THEME.muted};
             font-size: 12px;
             padding: 5px 0;
             opacity: 1;
@@ -1356,17 +1168,17 @@
             flex-shrink: 0;
         }
         
+        /* Keep the scroll extent stable when the hint fades at the bottom. */
         .swipe-hint.hidden {
             opacity: 0;
-            height: 0;
-            padding: 0;
+            pointer-events: none;
         }
         
         /* Page title label */
         .page-label {
             text-align: center;
             font-size: 16px;
-            color: #990000;
+            color: ${REPORT.red};
             font-weight: 700;
             margin-top: 5px;
             margin-bottom: 12px;
@@ -1391,21 +1203,20 @@
             }
         }
         
-        /* Subtle floating particles - light theme */
-        .annual-report-container::before {
-            content: '';
+        /* Keep the texture on screen. html2canvas skips only this layer. */
+        .report-particles {
             position: absolute;
             top: 0;
             left: 0;
             right: 0;
             bottom: 0;
             background-image: 
-                radial-gradient(2px 2px at 20px 30px, rgba(153,0,0,0.08), transparent),
-                radial-gradient(2px 2px at 40px 70px, rgba(204,51,51,0.06), transparent),
-                radial-gradient(2px 2px at 50px 160px, rgba(153,0,0,0.06), transparent),
-                radial-gradient(2px 2px at 90px 40px, rgba(153,0,0,0.08), transparent),
-                radial-gradient(2px 2px at 130px 80px, rgba(204,51,51,0.06), transparent),
-                radial-gradient(2px 2px at 160px 120px, rgba(153,0,0,0.06), transparent);
+                radial-gradient(2px 2px at 20px 30px, rgba(173, 79, 12, 0.08), transparent),
+                radial-gradient(2px 2px at 40px 70px, rgba(239, 148, 25, 0.06), transparent),
+                radial-gradient(2px 2px at 50px 160px, rgba(173, 79, 12, 0.06), transparent),
+                radial-gradient(2px 2px at 90px 40px, rgba(173, 79, 12, 0.08), transparent),
+                radial-gradient(2px 2px at 130px 80px, rgba(239, 148, 25, 0.06), transparent),
+                radial-gradient(2px 2px at 160px 120px, rgba(173, 79, 12, 0.06), transparent);
             background-size: 200px 200px;
             pointer-events: none;
         }
@@ -1421,30 +1232,44 @@
         .report-year {
             font-size: 60px;
             font-weight: 700;
-            background: linear-gradient(135deg, #990000 0%, #cc3333 50%, #990000 100%);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
+            color: ${REPORT.red};
             line-height: 1;
             margin-bottom: 8px;
         }
         
         .report-subtitle {
+            display: flex;
+            justify-content: center;
+            align-items: center;
             font-size: 16px;
-            color: #666;
+            color: ${REPORT.gold};
             letter-spacing: 4px;
             margin-bottom: 25px;
         }
         
+        .report-rule {
+            flex: 0 1 50px;
+            height: 1px;
+            background: ${REPORT.rule};
+        }
+
+        .report-diamond {
+            flex: 0 0 5px;
+            margin: 0 9px;
+            height: 5px;
+            background: #c59a44;
+            transform: rotate(45deg);
+        }
+
         .report-section {
-            background: rgba(255, 255, 255, 0.95);
+            background: ${THEME.paper};
             -webkit-backdrop-filter: blur(10px);
             backdrop-filter: blur(10px);
             border-radius: 12px;
             padding: 16px 14px;
             margin-bottom: 12px;
-            border: 1px solid rgba(153, 0, 0, 0.1);
-            box-shadow: 3px 3px 10px rgba(0, 0, 0, 0.12);
+            border: 1px solid ${REPORT.frame};
+            box-shadow: 3px 3px 10px rgba(126, 73, 10, 0.12);
             position: relative;
             z-index: 1;
             overflow: hidden;
@@ -1452,22 +1277,27 @@
             width: 100%;
         }
         
-        .report-section.creator {
-            border-left: 4px solid #990000;
+        .report-corner {
+            position: absolute;
+            width: 16px;
+            height: 16px;
+            pointer-events: none;
+            border: 0 solid ${REPORT.frame};
         }
-        
-        .report-section.reader {
-            border-left: 4px solid #cc3333;
-        }
-        
+        .report-corner.tl { top: 3px; left: 3px; border-width: 1px 0 0 1px; border-top-left-radius: 6px; }
+        .report-corner.tr { top: 3px; right: 3px; border-width: 1px 1px 0 0; border-top-right-radius: 6px; }
+        .report-corner.bl { bottom: 3px; left: 3px; border-width: 0 0 1px 1px; border-bottom-left-radius: 6px; }
+        .report-corner.br { bottom: 3px; right: 3px; border-width: 0 1px 1px 0; border-bottom-right-radius: 6px; }
+
         .report-text {
             font-size: 17px;
             line-height: 1.8;
-            color: #111;
+            color: ${THEME.ink};
             text-align: left;
             margin-bottom: 12px;
             word-break: break-word;
             overflow-wrap: break-word;
+            overflow-wrap: anywhere;
             -webkit-hyphens: auto;
             hyphens: auto;
         }
@@ -1477,32 +1307,54 @@
             display: inline;
         }
         
+        /* Reserve one gutter for the icon on both the screen and the PNG. */
+        .report-text:not(.report-closing) {
+            position: relative;
+            padding-left: 1.65em;
+            text-indent: 0;
+        }
+        .report-text:not(.report-closing) > .report-emoji:first-child {
+            position: absolute;
+            top: 0;
+            left: 0;
+            margin: 0;
+            white-space: nowrap;
+        }
+        .report-closing {
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+        }
+        .report-closing > .report-emoji {
+            flex: none;
+        }
+
         .report-text:last-child {
             margin-bottom: 0;
         }
         
         .report-highlight {
-            color: #b8860b;
+            color: ${REPORT.gold};
             font-weight: 700;
             font-size: 1.35em;
         }
         
-        .report-highlight.pink {
-            color: #990000;
+        .report-highlight.coral {
+            color: ${REPORT.red};
         }
         
-        .report-highlight.blue {
-            color: #cc3333;
+        .report-highlight.amber {
+            color: ${REPORT.gold};
         }
         
-        .report-highlight.green {
-            color: #228b22;
+        .report-highlight.chestnut {
+            color: ${REPORT.gold};
         }
         
         .report-number {
             font-size: 1.5em;
             font-weight: 700;
-            color: #990000;
+            color: ${REPORT.red};
         }
         
         .report-emoji {
@@ -1512,13 +1364,14 @@
         
         .report-divider {
             height: 1px;
-            background: linear-gradient(90deg, transparent, rgba(153,0,0,0.2), transparent);
+            background: linear-gradient(90deg, transparent, ${REPORT.rule}, transparent);
             margin: 14px 0;
         }
         
+        /* The track is as tall as its longest page. Keep one footer below it. */
         .report-footer {
             text-align: center;
-            margin-top: 20px;
+            margin: 0 10px;
             padding: 15px 20px 20px 20px;
             position: relative;
             z-index: 1;
@@ -1526,7 +1379,7 @@
         
         .report-decoration {
             font-size: 16px;
-            color: rgba(153, 0, 0, 0.4);
+            color: #b48327;
             margin-bottom: 6px;
             letter-spacing: 8px;
             margin-bottom: 15px;
@@ -1534,7 +1387,7 @@
         
         .report-quote {
             font-size: 17px;
-            color: #444;
+            color: ${THEME.ink};
             font-style: italic;
             margin-bottom: 12px;
             padding: 0 10px;
@@ -1543,10 +1396,7 @@
         .report-blessing {
             font-size: 22px;
             font-weight: 700;
-            background: linear-gradient(135deg, #990000 0%, #cc3333 100%);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
+            color: ${REPORT.red};
         }
         
         .report-decoration-end {
@@ -1557,18 +1407,27 @@
         
         .years-badge {
             display: inline-block;
-            background: linear-gradient(135deg, #990000 0%, #cc3333 100%);
-            color: white;
+            position: relative;
+            background: ${REPORT.badge};
+            color: ${REPORT.badgeText};
             padding: 10px 22px;
             border-radius: 50px;
             font-size: 17px;
             margin-bottom: 20px;
-            box-shadow: 0 4px 15px rgba(153, 0, 0, 0.4);
+            box-shadow: 0 3px 10px rgba(108, 32, 10, 0.16);
             text-align: center;
         }
         
+        .report-badge-ring {
+            position: absolute;
+            top: 3px; right: 3px; bottom: 3px; left: 3px;
+            border: 1px solid ${REPORT.frame};
+            border-radius: inherit;
+            pointer-events: none;
+        }
+
         .years-badge .report-number {
-            color: #fff;
+            color: ${REPORT.badgeText};
             font-weight: 700;
             font-size: 1.3em;
         }
@@ -1714,75 +1573,109 @@
         }
         
         .confirm-subtitle {
-            color: #666;
+            color: ${THEME.muted};
             font-size: 11px;
             line-height: 1.5;
         }
         
-        /* Mobile: smaller text for annual report */
-        @media (max-width: 480px) {
+        /* Scale annual cards between phone and desktop widths, including Split View. */
+        @media (max-width: 1024px) {
+            .report-text {
+                font-size: 16px !important;
+                line-height: 1.65 !important;
+            }
+            .report-highlight { font-size: 1.18em !important; }
+            .report-number { font-size: 1.25em !important; }
+        }
+        @media (max-width: 768px), (max-width: 1024px) and (max-height: 480px) {
+            .report-text {
+                font-size: 15px !important;
+                line-height: 1.55 !important;
+                margin-bottom: 8px !important;
+            }
+            .report-text:last-child { margin-bottom: 0 !important; }
+            .report-divider { margin: 8px 0 !important; }
+            .report-footer { margin-top: 8px !important; padding: 8px !important; }
+            .report-highlight { font-size: 1.12em !important; }
+            .report-number { font-size: 1.18em !important; }
+        }
+
+        @media (max-width: 480px), (max-width: 1024px) and (max-height: 480px) {
+            .report-text { font-size: clamp(13px, 3.33vw, 14px) !important; }
+        }
+
+        /* Keep narrow split views compact, including phones in landscape. */
+        @media (max-width: 600px), (max-width: 1024px) and (max-height: 480px) {
             .report-header {
                 padding-top: 15px !important;
+                margin-bottom: 8px;
             }
             .report-year {
-                font-size: 42px !important;
+                margin-bottom: 3px;
+                font-size: 36px !important;
             }
             .report-subtitle {
                 font-size: 13px !important;
                 letter-spacing: 2px !important;
-                margin-bottom: 15px !important;
+                margin-bottom: 6px !important;
             }
             .years-badge {
+                overflow-wrap: anywhere;
+                max-width: 100%;
+                box-sizing: border-box;
                 font-size: 13px !important;
-                padding: 8px 16px !important;
-                margin-bottom: 12px !important;
+                padding: 5px 10px !important;
+                margin-bottom: 0 !important;
                 text-align: center !important;
             }
             .years-badge .report-number {
-                font-size: 1.2em !important;
+                font-size: 1.12em !important;
             }
             .report-section {
-                padding: 14px 12px !important;
-                margin-bottom: 10px !important;
+                padding: 10px !important;
+                margin-bottom: 6px !important;
                 border-radius: 10px !important;
             }
             .report-text {
-                font-size: 14px !important;
-                line-height: 1.7 !important;
-                margin-bottom: 8px !important;
-                word-break: break-word !important;
-                overflow-wrap: break-word !important;
+                line-height: 1.5 !important;
+                margin-bottom: 6px !important;
             }
             .report-highlight {
-                font-size: 1.1em !important;
+                font-size: 1.06em !important;
             }
             .report-number {
-                font-size: 1.2em !important;
+                font-size: 1.12em !important;
             }
             .report-emoji {
                 font-size: 1em !important;
             }
             .report-divider {
-                margin: 10px 0 !important;
+                margin: 5px 0 !important;
             }
             .arm-emoji {
                 display: none !important;
             }
             .report-footer {
-                margin-top: 12px !important;
-                padding: 10px 15px 15px 15px !important;
+                margin-top: 0 !important;
+                padding: 4px 8px !important;
             }
+            .report-decoration { margin-bottom: 3px; }
+            .report-decoration-end { margin-top: 3px; font-size: 16px; }
             .report-quote {
+                margin-bottom: 5px;
                 font-size: 14px !important;
             }
             .report-blessing {
-                font-size: 18px !important;
+                font-size: 16px !important;
             }
             .annual-report-wrapper {
                 padding: 0 !important;
-                background: #fff !important;
+                background: ${THEME.paper} !important;
             }
             .annual-report-container {
+                -webkit-text-size-adjust: 100%;
+                text-size-adjust: 100%;
+                line-height: 1.35;
                 padding: 5px 0 8px 0 !important;
                 min-height: auto !important;
             }
@@ -1798,7 +1691,7 @@
                 margin-bottom: 6px !important;
             }
             .page-indicators {
-                padding: 8px 0 5px 0 !important;
+                padding: 4px 0 !important;
             }
             .page-dot {
                 width: 8px !important;
@@ -1808,17 +1701,7 @@
                 font-size: 10px !important;
                 padding: 3px 0 !important;
             }
-            .report-text {
-                font-size: 15px !important;
-                line-height: 1.7 !important;
-                margin-bottom: 10px !important;
-                word-break: break-word !important;
-                overflow-wrap: break-word !important;
-            }
-            .report-divider {
-                margin: 12px 0 !important;
-            }
-            
+
             /* Year tabs smaller */
             .year-tab {
                 padding: 6px 12px !important;
@@ -1827,39 +1710,6 @@
             #year-tabs {
                 gap: 5px !important;
                 padding: 0 10px 8px 10px !important;
-            }
-            
-            /* Section cards smaller */
-            .section-card {
-                padding: 12px !important;
-                margin-bottom: 10px !important;
-            }
-            .section-title {
-                font-size: 14px !important;
-                margin-bottom: 12px !important;
-            }
-            .stats-grid {
-                gap: 8px !important;
-                margin-bottom: 15px !important;
-            }
-            .stat-box {
-                padding: 10px !important;
-            }
-            .stat-label {
-                font-size: 10px !important;
-            }
-            .stat-value {
-                font-size: 22px !important;
-            }
-            .list-item {
-                font-size: 12px !important;
-                padding: 8px 0 !important;
-            }
-            .subsection-label {
-                font-size: 12px !important;
-                font-weight: 600 !important;
-                color: #444 !important;
-                margin: 12px 0 8px 0 !important;
             }
         }
         
@@ -1874,16 +1724,14 @@
         }
         
         /* ==================== EXPORT MODE STYLES ==================== */
-        /* These styles are applied during PNG export to fix html2canvas issues */
-        
-        .export-mode .annual-report-container::before {
-            content: none !important;
-            display: none !important;
-            background: none !important;
+        /* Snap the clone to the selected page before html2canvas measures it. */
+        .export-mode, .export-mode * {
+            transition: none !important;
+            animation: none !important;
         }
         
         .export-mode .annual-report-container {
-            background: #fff5f5 !important;
+            background: ${THEME.cream} !important;
             background-image: none !important;
             margin: 0 !important;
             border-radius: 0 !important;
@@ -1907,7 +1755,7 @@
             font-family: 'Times New Roman', Times, serif !important;
             font-size: 18px !important;  /* increased by 2px */
             font-weight: normal !important;
-            color: #990000 !important;
+            color: ${REPORT.red} !important;
             line-height: 22px !important;  /* Match logo height */
         }
         
@@ -1915,7 +1763,7 @@
         .export-mode .annual-report-view {
             padding: 0 !important;
             margin: 0 !important;
-            background: #fff5f5 !important;
+            background: ${THEME.cream} !important;
         }
         
         /* Fix text layout consistency for export - 1242px × 1660px output */
@@ -1926,7 +1774,7 @@
             font-size: 18px !important;
             line-height: 1.6 !important;
             margin-bottom: 8px !important;
-            font-family: 'Noto Serif SC', 'PingFang SC', 'Hiragino Sans GB', serif !important;
+            font-family: 'Noto Serif SC', 'Noto Serif CJK SC', 'PingFang SC', 'Hiragino Sans GB', serif !important;
             text-align: left !important;
         }
         
@@ -1944,13 +1792,13 @@
         .export-mode .years-badge {
             font-size: 20px !important;
             padding: 10px 20px !important;
-            color: #fff !important;
+            color: ${REPORT.badgeText} !important;
             text-align: center !important;
         }
         
         .export-mode .years-badge .report-number {
-            color: #fff !important;
-            -webkit-text-fill-color: #fff !important;
+            color: ${REPORT.badgeText} !important;
+            -webkit-text-fill-color: ${REPORT.badgeText} !important;
         }
         
         .export-mode .page-label {
@@ -1967,11 +1815,6 @@
             margin: 8px 0 !important;
         }
         
-        .export-mode .report-footer {
-            padding: 10px 15px !important;
-            margin-top: auto !important;
-        }
-        
         .export-mode .report-highlight {
             font-size: 1.25em !important;
             font-weight: 700 !important;
@@ -1980,13 +1823,13 @@
         .export-mode .report-footer {
             display: block !important;
             visibility: visible !important;
-            margin-top: 20px !important;
-            padding: 15px 20px 20px 20px !important;
+            margin: 0 !important;
+            padding: 0 !important;
         }
         
         .export-mode .report-quote {
             font-size: 17px !important;
-            color: #444 !important;
+            color: ${THEME.ink} !important;
             font-style: italic !important;
             display: block !important;
         }
@@ -1994,7 +1837,7 @@
         .export-mode .report-blessing {
             font-size: 22px !important;
             font-weight: 700 !important;
-            color: #990000 !important;
+            color: ${REPORT.red} !important;
             display: block !important;
         }
         
@@ -2004,19 +1847,19 @@
         
         .export-mode .report-number {
             font-size: 1.4em !important;
-            color: #990000 !important;
+            color: ${REPORT.red} !important;
             font-weight: 700 !important;
         }
         
-        /* Override: years-badge number must be WHITE */
+        /* Keep the number legible on the red badge */
         .export-mode .years-badge .report-number {
-            color: #ffffff !important;
-            -webkit-text-fill-color: #ffffff !important;
+            color: ${REPORT.badgeText} !important;
+            -webkit-text-fill-color: ${REPORT.badgeText} !important;
         }
         
         .export-mode .report-divider {
             height: 1px !important;
-            background: linear-gradient(90deg, transparent, rgba(153,0,0,0.25), transparent) !important;
+            background: linear-gradient(90deg, transparent, ${REPORT.rule}, transparent) !important;
             margin: 6px 0 !important;
             display: block !important;
             width: 100% !important;
@@ -2025,7 +1868,6 @@
         
         .export-mode .report-closing {
             text-align: center !important;
-            display: block !important;
             width: 100% !important;
         }
         
@@ -2065,6 +1907,50 @@
             margin: 0 !important;
             padding: 0 !important;
         }
+
+        /* Let the year cards sit directly on the overlay on laptops and desktops. */
+        @media (min-width: 601px) and (any-pointer: fine) {
+            #journey-wrapper.year-selected {
+                background: transparent;
+                box-shadow: none;
+            }
+        }
+
+        /* Keep the numbered tabs and their cards on the same inset. */
+        #journey-wrapper.year-selected #journey-header {
+            padding-bottom: 0;
+        }
+        #journey-wrapper.year-selected #year-tabs {
+            padding: 0 5px !important;
+        }
+        #journey-wrapper.year-selected #journey-content {
+            padding: 16px 20px 20px;
+        }
+        @media (max-width: 600px) {
+            #journey-wrapper.year-selected #year-tabs {
+                padding: 0 !important;
+            }
+            #journey-wrapper.year-selected #journey-header {
+                padding-left: 12px;
+                padding-right: 12px;
+            }
+            #journey-wrapper.year-selected #journey-content {
+                padding: 12px;
+            }
+        }
+
+        /* html2canvas measures this fixed-width copy after reflow. */
+        .year-view.year-export {
+            display: block !important;
+            position: absolute;
+            top: 0;
+            left: 0;
+            box-sizing: border-box;
+            padding: 12px 12px 16px;
+            margin: 0;
+            animation: none;
+            background: white;
+        }
     `;
 
     // ==================== UTILITIES ====================
@@ -2102,7 +1988,7 @@
             '#greeting a[href^="/users/"]',
             'a.user[href^="/users/"]',
             '.navigation a[href^="/users/"]',
-            'a[href*="/users/"][href*="/pseuds/"]'
+            '#header a[href*="/users/"][href*="/pseuds/"]'
         ];
         
         for (const selector of selectors) {
@@ -2132,11 +2018,12 @@
     /**
      * Fetch a page and parse it as HTML
      */
-    async function fetchPage(url) {
+    async function fetchPage(url, recheck) {
         debugLog('Fetching:', url);
         try {
             const response = await fetch(url, {
                 credentials: 'include',
+                cache: recheck ? 'no-store' : 'default',
                 headers: { 'Accept': 'text/html' },
                 mode: 'same-origin'
             });
@@ -2145,7 +2032,7 @@
             }
             const text = await response.text();
             const parser = new DOMParser();
-            return parser.parseFromString(text, 'text/html');
+            return { doc: parser.parseFromString(text, 'text/html'), responseUrl: response.url };
         } catch (error) {
             debugLog('❌ Fetch error:', error.message);
             throw error;
@@ -2159,7 +2046,7 @@
         const pagination = doc.querySelector('ol.pagination');
         if (!pagination) return 1;
 
-        const pageLinks = pagination.querySelectorAll('li a');
+        const pageLinks = pagination.querySelectorAll('li a, li .current');
         let maxPage = 1;
         
         pageLinks.forEach(link => {
@@ -2185,67 +2072,6 @@
     }
 
     /**
-     * Convert relative time string to year
-     */
-    function parseRelativeTime(relativeStr) {
-        if (!relativeStr) return null;
-        
-        const now = new Date();
-        const str = relativeStr.toLowerCase().trim();
-        
-        let match = str.match(/(\d+)\s*days?\s*ago/);
-        if (match) {
-            const days = parseInt(match[1], 10);
-            const date = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
-            return date.getFullYear();
-        }
-        
-        match = str.match(/(\d+)\s*weeks?\s*ago/);
-        if (match) {
-            const weeks = parseInt(match[1], 10);
-            const date = new Date(now.getTime() - weeks * 7 * 24 * 60 * 60 * 1000);
-            return date.getFullYear();
-        }
-        
-        match = str.match(/(\d+)\s*months?\s*ago/);
-        if (match) {
-            const months = parseInt(match[1], 10);
-            const date = new Date(now);
-            date.setMonth(date.getMonth() - months);
-            return date.getFullYear();
-        }
-        
-        match = str.match(/(\d+)\s*years?\s*ago/);
-        if (match) {
-            const years = parseInt(match[1], 10);
-            return now.getFullYear() - years;
-        }
-        
-        if (str.includes('a day ago') || str.includes('1 day ago') || str.includes('yesterday')) {
-            const date = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-            return date.getFullYear();
-        }
-        if (str.includes('a week ago')) {
-            const date = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-            return date.getFullYear();
-        }
-        if (str.includes('a month ago')) {
-            const date = new Date(now);
-            date.setMonth(date.getMonth() - 1);
-            return date.getFullYear();
-        }
-        if (str.includes('a year ago')) {
-            return now.getFullYear() - 1;
-        }
-        
-        if (str.includes('today') || str.includes('less than') || str.includes('hour') || str.includes('minute') || str.includes('second')) {
-            return now.getFullYear();
-        }
-        
-        return extractYear(relativeStr);
-    }
-
-    /**
      * Initialize yearly stats structure for a year
      */
     function initYear(year) {
@@ -2253,26 +2079,28 @@
             yearlyStats[year] = {
                 creator: {
                     works: 0,
+                    published: 0,
+                    relationshipWorks: Object.create(null),
                     words: 0,
                     kudos: 0,
                     comments: 0,
                     hits: 0,
-                    fandoms: {},
-                    relationships: {},
-                    tags: {},
+                    fandoms: Object.create(null),
+                    relationships: Object.create(null),
+                    tags: Object.create(null),
                     topWorks: [],
-                    commenters: {},
-                    kudosGivers: {}
+                    commenters: Object.create(null),
+                    kudosGivers: Object.create(null)
                 },
                 reader: {
                     fics: 0,
                     words: 0,
                     matureClicks: 0,
-                    fandoms: {},
-                    relationships: {},
-                    tags: {},
-                    workVisits: {},
-                    authors: {} // Track favorite authors: { name: { works: [], visits: number, topWork: string, topWorkVisits: number } }
+                    fandoms: Object.create(null),
+                    relationships: Object.create(null),
+                    tags: Object.create(null),
+                    workVisits: Object.create(null),
+                    authors: Object.create(null)
                 }
             };
         }
@@ -2336,6 +2164,7 @@
             return result;
         }
         
+        const midnight = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
         const startYear = startDate.getFullYear();
         const endYear = endDate.getFullYear();
         
@@ -2346,7 +2175,7 @@
             const rangeStart = year === startYear ? startDate : yearStart;
             const rangeEnd = year === endYear ? endDate : yearEnd;
             
-            const days = Math.floor((rangeEnd - rangeStart) / (1000 * 60 * 60 * 24)) + 1;
+            const days = (midnight(rangeEnd) - midnight(rangeStart)) / 86400000 + 1;
             if (days > 0) {
                 result[year] = days;
             }
@@ -2404,367 +2233,846 @@
         if (barEl && percent !== null) barEl.style.width = `${percent}%`;
     }
 
-    // ==================== CACHING ====================
-    
-    /**
-     * Load cached data from localStorage
-     */
-    function loadCache(username) {
-        try {
-            const raw = localStorage.getItem(CONFIG.CACHE_KEY);
-            if (!raw) {
-                debugLog('No cache found in localStorage');
-                return null;
-            }
-            
-            const cache = JSON.parse(raw);
-            
-            // Validate cache structure and version
-            if (!cache || cache.version !== CONFIG.CACHE_VERSION) {
-                debugLog('Cache version mismatch, invalidating');
-                localStorage.removeItem(CONFIG.CACHE_KEY);
-                return null;
-            }
-            
-            // Check if cache belongs to same user
-            if (cache.username !== username) {
-                debugLog('Cache belongs to different user:', cache.username, 'vs', username);
-                localStorage.removeItem(CONFIG.CACHE_KEY);
-                return null;
-            }
-            
-            debugLog('Loaded cache for user:', username, '| Years:', Object.keys(cache.data || {}));
-            return cache;
-        } catch (e) {
-            console.warn('[AO3 Journey] Failed to load cache:', e);
-            localStorage.removeItem(CONFIG.CACHE_KEY);
-            return null;
+    // ==================== LOCAL CACHE AND CHECKPOINTS ====================
+
+    // The completed cache stays intact until every new page has been processed.
+    // Store each response separately so a long scan never rewrites its entire history.
+    function openScanDatabase(username) {
+        return new Promise((resolve, reject) => {
+            const request = indexedDB.open('ao3-journey-v1-' + username, 1);
+            request.onupgradeneeded = () => {
+                request.result.createObjectStore('state');
+                request.result.createObjectStore('pages');
+            };
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+    }
+
+    function readState(db, key) {
+        return new Promise((resolve, reject) => {
+            const request = db.transaction('state').objectStore('state').get(key);
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+    }
+
+    // Compare revisions inside the same transaction as the write. A stale tab
+    // must never replace a newer checkpoint or clear someone else's scan.
+    function commitScan(db, revision, write) {
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(['state', 'pages'], 'readwrite');
+            const state = tx.objectStore('state');
+            const check = state.get('revision');
+            let error;
+            check.onsuccess = () => {
+                if ((check.result || 0) !== revision) {
+                    error = new Error('Another tab updated this scan. Reopen Journey to continue.');
+                    tx.abort();
+                    return;
+                }
+                try {
+                    write(state, tx.objectStore('pages'));
+                    state.put(revision + 1, 'revision');
+                } catch (e) {
+                    error = e;
+                    tx.abort();
+                }
+            };
+            tx.oncomplete = () => resolve(revision + 1);
+            tx.onabort = () => reject(error || tx.error);
+        });
+    }
+
+    // Fetch saved responses in bounded batches. Older checkpoints use the
+    // same [section, page or work ID] keys, so they can resume here too.
+    async function loadCheckpoints(db) {
+        const saved = new Map();
+        const batchSize = 64;
+        let range;
+        while (true) {
+            const batch = await new Promise((resolve, reject) => {
+                const tx = db.transaction('pages');
+                const pages = tx.objectStore('pages');
+                const keys = pages.getAllKeys(range, batchSize);
+                const values = pages.getAll(range, batchSize);
+                tx.oncomplete = () => resolve({ keys: keys.result, values: values.result });
+                tx.onabort = () => reject(tx.error);
+            });
+            batch.keys.forEach((key, index) => saved.set(JSON.stringify(key), batch.values[index]));
+            if (batch.keys.length < batchSize) return saved;
+            range = IDBKeyRange.lowerBound(batch.keys[batch.keys.length - 1], true);
         }
     }
-    
-    /**
-     * Save data to cache
-     */
-    function saveCache(username, stats) {
-        try {
-            const cache = {
-                version: CONFIG.CACHE_VERSION,
-                username: username,
-                savedAt: new Date().toISOString(),
-                currentYear: new Date().getFullYear(),
-                data: stats
-            };
-            
-            const json = JSON.stringify(cache);
-            
-            // Check size before saving (localStorage limit is ~5MB)
-            if (json.length > 4 * 1024 * 1024) {
-                console.warn('[AO3 Journey] Cache too large, skipping save');
-                return false;
+
+    // Both feeds are newest first. Only reuse the tail after accounting for
+    // the entire cached prefix and matching consecutive unchanged records.
+    function feedMerger(previous) {
+        const items = new Map();
+        const old = previous?.values();
+        let next = old?.next().value;
+        let matches = 0;
+        let added = 0;
+        let reliable = !!previous;
+
+        function add(item) {
+            if (items.has(item.id)) return;
+            items.set(item.id, item);
+            if (previous && !previous.has(item.id)) added++;
+            if (!next) return;
+            if (String(item.id).startsWith('missing-')) reliable = false;
+            const same = item.id === next.id && item.year === next.year && item.workId === next.workId &&
+                item.visits === next.visits && item.commenterName === next.commenterName;
+            matches = same ? matches + 1 : 0;
+
+            // A revisit moves an existing work up the list. Consume its old
+            // position only when all records before it have been accounted for.
+            while (next && items.has(next.id)) next = old.next().value;
+        }
+
+        function reuseTail() {
+            if (!reliable || !next || matches < CONFIG.OVERLAP_COUNT) return false;
+            // Position-derived IDs may change whenever entries shift pages.
+            for (const id of previous.keys()) {
+                if (String(id).startsWith('missing-')) {
+                    reliable = false;
+                    return false;
+                }
             }
-            
-            localStorage.setItem(CONFIG.CACHE_KEY, json);
-            debugLog('Cache saved successfully for user:', username);
+            for (const [id, item] of previous) {
+                if (!items.has(id)) items.set(id, item);
+            }
             return true;
-        } catch (e) {
-            console.warn('[AO3 Journey] Failed to save cache:', e);
-            return false;
         }
-    }
-    
-    /**
-     * Clear the cache
-     */
-    function clearCache() {
-        localStorage.removeItem(CONFIG.CACHE_KEY);
-        localStorage.removeItem(CONFIG.PROGRESS_KEY);
-        debugLog('Cache cleared');
-    }
-    
-    /**
-     * Save scan progress for recovery
-     */
-    /**
-     * Save scan progress for recovery
-     * @param {string} username - The username
-     * @param {string} stage - 'works', 'inbox', or 'history'
-     * @param {number} pageNum - Current page number (or work index for works stage)
-     * @param {object} stats - Current yearlyStats data
-     * @param {object} extra - Extra data for works stage (workUrls array)
-     */
-    function saveProgress(username, stage, pageNum, stats, extra = null) {
-        try {
-            const progress = {
-                version: CONFIG.CACHE_VERSION,
-                username: username,
-                savedAt: new Date().toISOString(),
-                stage: stage, // 'works', 'inbox', 'history'
-                lastPage: pageNum,
-                data: stats,
-                extra: extra // For works stage: { workUrls: [...], workIndex: n }
-            };
-            localStorage.setItem(CONFIG.PROGRESS_KEY, JSON.stringify(progress));
-            debugLog(`Progress saved: ${stage} page/index ${pageNum}`);
-        } catch (e) {
-            console.warn('[AO3 Journey] Failed to save progress:', e);
-        }
-    }
-    
-    /**
-     * Load incomplete scan progress
-     */
-    function loadProgress(username) {
-        try {
-            const raw = localStorage.getItem(CONFIG.PROGRESS_KEY);
-            if (!raw) return null;
-            
-            const progress = JSON.parse(raw);
-            
-            // Validate
-            if (!progress || progress.version !== CONFIG.CACHE_VERSION) {
-                localStorage.removeItem(CONFIG.PROGRESS_KEY);
-                return null;
-            }
-            
-            if (progress.username !== username) {
-                localStorage.removeItem(CONFIG.PROGRESS_KEY);
-                return null;
-            }
-            
-            // Check if progress is recent (within 24 hours)
-            const savedTime = new Date(progress.savedAt).getTime();
-            const now = Date.now();
-            const hoursSinceSave = (now - savedTime) / (1000 * 60 * 60);
-            
-            if (hoursSinceSave > 24) {
-                debugLog('Progress too old, discarding');
-                localStorage.removeItem(CONFIG.PROGRESS_KEY);
-                return null;
-            }
-            
-            debugLog('Found incomplete scan:', progress.stage, 'page', progress.lastPage);
-            return progress;
-        } catch (e) {
-            localStorage.removeItem(CONFIG.PROGRESS_KEY);
-            return null;
-        }
-    }
-    
-    /**
-     * Clear progress (call when scan completes successfully)
-     */
-    function clearProgress() {
-        localStorage.removeItem(CONFIG.PROGRESS_KEY);
-        debugLog('Progress cleared');
-    }
-    
-    /**
-     * Determine which years need scanning based on cache
-     */
-    function determineScanScope(username) {
-        const cache = loadCache(username);
-        const currentYear = new Date().getFullYear();
-        
-        if (!cache || !cache.data) {
-            return {
-                cachedData: null,
-                cachedYears: [],
-                yearsToScan: 'all'
-            };
-        }
-        
-        // Get years from cache (excluding current year - always rescan that)
-        const cachedYearsList = Object.keys(cache.data)
-            .map(y => parseInt(y, 10))
-            .filter(y => y < currentYear);
-        
+
         return {
-            cachedData: cache.data,
-            cachedYears: cachedYearsList,
-            yearsToScan: [currentYear]
+            items, add, reuseTail,
+            get added() { return added; },
+            get hasOverlap() { return reliable && !!next && matches >= CONFIG.OVERLAP_COUNT; }
         };
     }
 
-    // ==================== DATA FETCHERS ====================
-    // (Same as Tampermonkey version - all the fetch functions)
+    // Keep author deletions distinct from entries removed from History. Older
+    // builds used a reading-only key when no work link was available.
+    function isDeletedWork(row) {
+        return row.deletedWork || row.id.startsWith('reading-');
+    }
 
-    async function fetchCreatorWorks(username, targetYear = null, resumeData = null) {
-        const baseUrl = `https://archiveofourown.org/users/${username}/works`;
-        
-        const yearLabel = targetYear ? ` (${targetYear} only)` : '';
-        
-        let workUrls = [];
-        let startIndex = 0;
-        
-        // Check if resuming from saved work URLs
-        if (resumeData && resumeData.workUrls && resumeData.workIndex !== undefined) {
-            workUrls = resumeData.workUrls;
-            startIndex = resumeData.workIndex + 1; // Start from next work
-            debugLog(`📚 Resuming works scan from index ${startIndex} of ${workUrls.length}`);
-            updateProgress('Resuming works scan...', `Starting from work ${startIndex + 1} of ${workUrls.length}${yearLabel}`, 5);
-        } else {
-            // Fresh scan - collect all work URLs
-            updateProgress('Finding your works...', `Fetching works list${yearLabel}`, 2);
-            
-            const firstPage = await fetchPage(`${baseUrl}?page=1`);
-            const totalPages = getTotalPages(firstPage);
-            
-            // Use date-aware collection for incremental scans
-            collectWorkUrlsWithDates(firstPage, workUrls, targetYear);
-            
-            for (let page = 2; page <= totalPages; page++) {
-                await sleep(CONFIG.REQUEST_DELAY);
-                updateProgress('Finding your works...', `Scanning page ${page} of ${totalPages}${yearLabel}`, 2 + (page / totalPages) * 3);
-                const doc = await fetchPage(`${baseUrl}?page=${page}`);
-                collectWorkUrlsWithDates(doc, workUrls, targetYear);
-            }
-            
-            debugLog(`📚 Found ${workUrls.length} works to scan${yearLabel}`);
-            
-            // Save initial progress with work URLs
-            if (workUrls.length > 0) {
-                saveProgress(username, 'works', -1, yearlyStats, { workUrls: workUrls, workIndex: -1 });
+    // A cutoff hides only the visits attributed to the removal year. Keep the
+    // cumulative observation as a baseline so it cannot move into a later year.
+    function readingCutoffs(saved, readings, archive, year) {
+        const cutoffs = new Map(saved?.readingCutoffs);
+        function excludeMissing(feed, entries, observedYear) {
+            if (!entries || !feed) return;
+            for (const [id, years] of entries) {
+                if (feed.has(id)) continue;
+                for (const row of years) {
+                    if (row.year !== observedYear || isDeletedWork(row)) continue;
+                    const key = row.year + ':' + id;
+                    cutoffs.set(key, Math.max(cutoffs.get(key) || 0, row.visits));
+                }
             }
         }
-        
-        // Now visit each work's individual page to get accurate dates
-        for (let i = startIndex; i < workUrls.length; i++) {
-            const workUrl = workUrls[i];
-            await sleep(CONFIG.REQUEST_DELAY);
-            
-            const progress = 5 + (i / workUrls.length) * 15;
-            updateProgress('Scanning your works...', `Work ${i + 1} of ${workUrls.length}${yearLabel}`, progress);
-            
-            try {
-                await processIndividualWork(workUrl, targetYear);
-            } catch (e) {
-                console.warn(`[AO3 Journey] Failed to process work: ${workUrl}`, e);
-            }
-            
-            // Save progress periodically (every SAVE_INTERVAL works)
-            if ((i + 1) % CONFIG.SAVE_INTERVAL === 0) {
-                saveProgress(username, 'works', i, yearlyStats, { workUrls: workUrls, workIndex: i });
+        // v1.0.8/9 hid these rows only until the next January. Capture that
+        // decision before using the new scan's year, even on a first upgrade.
+        if (saved && !saved.readingCutoffs) {
+            excludeMissing(saved.readings, saved.readingArchive, saved.year);
+        }
+        excludeMissing(readings, archive, year);
+        // An identical observation back in the feed contradicts an earlier
+        // omission. A calendar rollover alone never restores an excluded row.
+        if (cutoffs.size) {
+            for (const row of readings.values()) {
+                const key = row.year + ':' + row.id;
+                if (isDeletedWork(row) || cutoffs.get(key) === row.visits) cutoffs.delete(key);
             }
         }
-        
-        // Mark works stage complete
-        debugLog('✅ Works scan complete');
+        return cutoffs;
     }
-    
-    function collectWorkUrls(doc, urlArray) {
-        const workItems = doc.querySelectorAll('li.work.blurb');
-        workItems.forEach(item => {
-            const link = item.querySelector('h4.heading a:first-child');
-            if (link && link.href) {
-                urlArray.push(link.href);
+
+    // AO3 keeps the same removal form when the work link disappears. Only
+    // associate a placeholder with an exact reading ID from this account.
+    function readingIdentities(saved, pending) {
+        const works = new Map();
+        function track(row) {
+            if (!row.readingId || !/^\d+$/.test(row.id)) return;
+            const key = 'reading-' + row.readingId;
+            const old = works.get(key);
+            if (!old || row.visits >= old.visits) works.set(key, row);
+        }
+        saved?.readingArchive?.forEach(years => years.forEach(track));
+        saved?.readings?.forEach(track);
+        pending.forEach(track);
+        function resolve(row) {
+            const work = works.get(row.id);
+            if (!work) return row;
+            // The placeholder has no visit count. Use the known observation,
+            // retaining a strictly earlier baseline if the work has returned.
+            if (row.year < work.year) return { ...work, year: row.year, visits: row.visits, deletedWork: true };
+            return { ...work, deletedWork: true };
+        }
+        return { track, resolve };
+    }
+
+    // v1.0.0 keyed its yearly totals by title. Match only an AO3 work URL
+    // belonging to this account. Never delete the source, even after migration.
+    function importLegacyVisits(username, previous, current, remember) {
+        let legacy;
+        try {
+            legacy = JSON.parse(localStorage.getItem('ao3_journey_cache'));
+        } catch {
+            return false; // Retry on a later scan if storage becomes available.
+        }
+        if (legacy?.username !== username || ![2, 4].includes(legacy.version) ||
+            !legacy.data || typeof legacy.data !== 'object') return false;
+        for (const [key, stats] of Object.entries(legacy.data || {})) {
+            if (!/^20\d\d$/.test(key) || Number(key) > new Date().getFullYear()) continue;
+            for (const [title, row] of Object.entries(stats?.reader?.workVisits || {})) {
+                if (!Number.isSafeInteger(row?.visits) || row.visits < 1) continue;
+                const id = typeof row.url === 'string' &&
+                    row.url.match(/^(?:https?:\/\/(?:www\.)?archiveofourown\.org)?\/works\/(\d+)(?:[/?#]|$)/i)?.[1];
+                if (!id) continue;
+                // The old per-work table did not store ratings, words or tags.
+                const details = previous?.get(id) || current.get(id);
+                remember({
+                    words: 0, fandoms: [], relationships: [], tags: [], ...details,
+                    id, title, year: Number(key), visits: row.visits, url: location.origin + '/works/' + id
+                });
             }
-        });
+        }
+        return true;
     }
-    
-    /**
-     * Collect work URLs with date filtering for incremental scans
-     * @param {Document} doc - The page document
-     * @param {Array} urlArray - Array to push URLs to
-     * @param {number|null} targetYear - If set, only include works updated in this year or later
-     */
-    function collectWorkUrlsWithDates(doc, urlArray, targetYear = null) {
-        const workItems = doc.querySelectorAll('li.work.blurb');
-        workItems.forEach(item => {
-            const link = item.querySelector('h4.heading a:first-child');
-            if (!link || !link.href) return;
-            
-            // If no target year filter, include all
-            if (!targetYear) {
-                urlArray.push(link.href);
+
+    // Keep cumulative observations separate from the ordered AO3 feed. A work
+    // seen in only one year normally needs no extra copy in IndexedDB.
+    function buildReadingArchive(username, saved, current, priorVisits = new Map(),
+                                 identities = readingIdentities(saved, priorVisits)) {
+        const archive = new Map(saved?.readingArchive);
+        const { track, resolve } = identities;
+        current.forEach(track);
+        const previous = saved?.readings;
+        function remember(item) {
+            if (!item || !/^(?:reading-)?\d+$/.test(item.id) || !Number.isInteger(item.year) ||
+                !Number.isSafeInteger(item.visits) || item.visits < 1) return;
+            const live = current.get(item.id);
+            if (live && live.year === item.year && live.visits >= item.visits) return;
+            const years = (archive.get(item.id) || []).slice();
+            const index = years.findIndex(entry => entry.year === item.year);
+            if (index < 0) {
+                years.push(item);
+                years.sort((a, b) => a.year - b.year);
+            } else if (item.visits >= years[index].visits) {
+                years[index] = item;
+            }
+            archive.set(item.id, years);
+        }
+        // A work can also reappear during a single scan.
+        for (const [id, row] of current) {
+            if (!id.startsWith('reading-')) continue;
+            const known = resolve(row);
+            if (known.id === id || !current.has(known.id)) continue;
+            if (current === previous) current = new Map(current);
+            current.delete(id);
+            remember(known);
+        }
+        // Fold archived placeholders into the same work on its return.
+        for (const [id, years] of archive) {
+            if (!id.startsWith('reading-') || !years.length || resolve(years[0]).id === id) continue;
+            archive.delete(id);
+            years.forEach(row => remember(resolve(row)));
+        }
+        // Earlier IndexedDB formats inferred ratings from titles. A migration
+        // may reuse their visit counts, but only a verified rating counts here.
+        const strictRatings = saved?.format === SCAN_FORMAT;
+        // An archive may exist even if the previous legacy read failed.
+        const legacyVisitsImported = saved?.legacyVisitsImported === true ||
+            importLegacyVisits(username, strictRatings ? previous : null, current, remember);
+        priorVisits.forEach(row => remember(resolve(row)));
+        if (previous) {
+            for (const item of previous.values()) {
+                if (item === current.get(item.id)) continue;
+                remember(resolve(strictRatings ? item : { ...item, mature: !!current.get(item.id)?.mature }));
+            }
+        }
+        // A previously missing work may have returned, or a lower counter may
+        // have caught up. Keep the larger observation for each year.
+        for (const [id, years] of archive) {
+            const live = current.get(id);
+            if (!live) continue;
+            const kept = years.filter(row => row.year !== live.year || row.visits > live.visits);
+            if (!kept.length) archive.delete(id);
+            else if (kept.length !== years.length) archive.set(id, kept);
+        }
+        return { readings: current, readingArchive: archive, legacyVisitsImported };
+    }
+
+    function addAnnualReadings(snapshot) {
+        const { readings, readingArchive, readingCutoffs } = snapshot;
+        function countVisit(row, previous) {
+            const cutoff = readingCutoffs?.get(row.year + ':' + row.id) || 0;
+            const visits = row.visits - Math.max(previous, cutoff);
+            if (visits > 0) addReading(visits === row.visits ? row : { ...row, visits });
+        }
+        function replay(older, live) {
+            let total = 0;
+            // A counter decrease or a stale response must not create visits.
+            const rows = live ? [...older, live].sort((a, b) => a.year - b.year || b.visits - a.visits) : older;
+            for (const row of rows) {
+                if (row.visits <= total) continue;
+                if (live || row.year < snapshot.year || isDeletedWork(row)) countVisit(row, total);
+                total = row.visits;
+            }
+        }
+        for (const item of readings.values()) {
+            const older = readingArchive?.get(item.id);
+            if (older) replay(older, item);
+            else countVisit(item, 0);
+        }
+        // Keep past years when a work disappears from the current History list.
+        if (readingArchive) {
+            for (const [id, years] of readingArchive) {
+                if (!readings.has(id)) replay(years, null);
+            }
+        }
+    }
+
+    // A failed request or a generic preferences page is not proof that History is off.
+    function historyIsDisabled(doc, responseUrl, profile) {
+        const preferences = profile + '/preferences';
+        const redirected = responseUrl && responseUrl.split(/[?#]/)[0].replace(/\/$/, '') === preferences;
+        const checkbox = doc.querySelector('#main input[type="checkbox"][name="preference[history_enabled]"], #main input#preference_history_enabled[type="checkbox"]');
+        const heading = doc.querySelector('#main h2.heading')?.textContent.trim();
+        const notice = doc.querySelector('.flash.notice, #main .notice')?.textContent || '';
+        if (doc.querySelector('#main .error, .flash.error')) return false;
+        if (checkbox && redirected) return !checkbox.checked;
+        return !checkbox?.checked && (redirected || /^Preferences$/i.test(heading)) &&
+            /\b(?:reading )?history (?:is )?disabled\b/i.test(notice);
+    }
+
+    // Pages before the last checkpoint can move together when new rows arrive.
+    // Persist the new boundaries as one revision, so another interruption cannot
+    // leave a mix of old prefix pages and newly downloaded suffix pages.
+    function shiftCheckpoints(saved, first, last, additions) {
+        const size = first.items.length;
+        const shifted = [first];
+        let carry = saved[0].items.slice(-additions);
+        for (let i = 1; i < saved.length - 1; i++) {
+            const page = saved[i];
+            if (page.items.length !== size || (page.rowCount ?? size) !== size) return null;
+            const items = carry.concat(page.items.slice(0, -additions));
+            const inboxIds = page.inboxIds && items.map(item => item.id);
+            shifted.push({ ...page, total: first.total, inboxTotal: first.inboxTotal, items, inboxIds });
+            carry = page.items.slice(-additions);
+        }
+        shifted.push(last);
+        return shifted;
+    }
+
+    function currentYear() {
+        return new Date().getFullYear();
+    }
+
+    // Absence is meaningful only after reaching the end of History. Verify
+    // the pages where a current-year work disappeared, bypassing the HTTP
+    // cache. The normal overlap shortcut never needs a second request.
+    async function verifyMissingReadings(previous, current, pages, read, checkedFirst) {
+        if (!previous?.size || !pages.length) return true;
+        const year = currentYear();
+        const size = pages[0].rowCount || 1;
+        const verify = new Set();
+        let index = 0;
+        for (const [id, row] of previous) {
+            if (row.year === year && !current.has(id) && !isDeletedWork(row) && !id.startsWith('missing-')) {
+                verify.add(Math.min(pages.length, 1 + Math.floor(index / size)));
+            }
+            index++;
+        }
+        if (!verify.size) return true;
+        // A missing suffix can also mean that the pagination itself changed.
+        if (previous.size > pages.length * size) verify.add(1);
+        let count = 0;
+        for (const [i, page] of pages.entries()) {
+            if (page.total !== pages.length || page.rowCount > size ||
+                (i < pages.length - 1 && page.rowCount !== size)) return false;
+            count += page.rowCount;
+        }
+        if (count !== current.size) return false;
+        for (const number of verify) {
+            if (number === 1 && checkedFirst) continue;
+            const check = await read(number, true);
+            if (check.disabled || check.total !== pages.length ||
+                JSON.stringify(check.items) !== JSON.stringify(pages[number - 1].items)) return false;
+        }
+        return true;
+    }
+
+    async function runScan(db, username, forceFullScan, savedCache, revision) {
+        const previous = await readState(db, 'progress');
+        let progress;
+        if (!forceFullScan && previous) {
+            const resume = confirm(
+                '发现未完成的扫描，点击“确定”继续，或“取消”重新扫描。\nResume your saved scan from ' + new Date(previous.savedAt).toLocaleString() +
+                '?\nLast saved: ' + previous.label + '\nOK to resume, Cancel to start a new scan.'
+            );
+            if (resume) progress = previous;
+        }
+
+        const fullScan = forceFullScan || progress?.fromYear === null;
+        const cache = fullScan ? null : savedCache;
+        const checkpoints = previous ? await loadCheckpoints(db) : new Map();
+        const savedPages = progress ? checkpoints : new Map();
+        // Preserve dated observations before realigning or replacing any pages.
+        // This state survives another interruption, independently of page order.
+        const priorVisits = (previous && await readState(db, 'priorVisits')) || new Map();
+        const scanYear = currentYear();
+        let changed = false;
+        for (const [key, page] of checkpoints) {
+            if (page.format !== SCAN_FORMAT || JSON.parse(key)[0] !== 'readings') continue;
+            for (const row of page.items) {
+                if (row.year >= scanYear || String(row.id).startsWith('missing-')) continue;
+                const token = row.year + ':' + row.id;
+                if ((priorVisits.get(token)?.visits || 0) >= row.visits) continue;
+                priorVisits.set(token, row);
+                changed = true;
+            }
+        }
+        if (changed) {
+            revision = await commitScan(db, revision, state => state.put(priorVisits, 'priorVisits'));
+        }
+        // Old checkpoints stored work signatures on listing rows only. Recover
+        // them so an upgrade can reuse verified detail pages during a long scan.
+        for (const [token, page] of savedPages) {
+            if (page.format || JSON.parse(token)[0] !== 'works') continue;
+            for (const { id, signature } of page.items) {
+                const detail = savedPages.get(JSON.stringify(['work', id]));
+                if (detail && signature && !detail.signature) detail.signature = signature;
+            }
+        }
+        if (!progress) {
+            progress = {
+                year: scanYear,
+                fromYear: cache?.year ?? null,
+                label: 'Starting scan',
+                savedAt: Date.now()
+            };
+            revision = await commitScan(db, revision, (state, pages) => {
+                pages.clear();
+                state.put(progress, 'progress');
+            });
+        }
+
+        // Always use the scope of the original scan, including a resumed manual
+        // full check or a scan that crosses New Year's Day.
+        const fromYear = progress.fromYear;
+        if (fromYear !== null && cache?.year !== fromYear) {
+            throw new Error('Missing base cache. Choose a new scan when reopening Journey.');
+        }
+
+        async function request(label, percent, url, parse, recheck = false) {
+            if (completedUser) {
+                document.getElementById('journey-sync-step').textContent = label + ' · ' + scanNotice;
+            }
+            updateProgress(label, '进度会自动保存。' + scanNotice, percent);
+            const wait = CONFIG.REQUEST_DELAY - (Date.now() - lastRequest);
+            if (wait > 0) await sleep(wait);
+            lastRequest = Date.now();
+            const { doc, responseUrl } = await fetchPage(url, recheck);
+            const greeting = doc.querySelector('#greeting')?.textContent.match(/Hi,\s*([\w-]+)/i);
+            const loggedOut = !greeting && doc.querySelector('form#new_user');
+            if (loggedOut || (greeting && greeting[1] !== username) || !doc.querySelector('#main')) {
+                throw new Error('Check your AO3 login and try again.');
+            }
+
+            return parse(doc, responseUrl);
+        }
+
+        async function save(key, label, result, resetSection = false) {
+            progress.label = label;
+            progress.savedAt = Date.now();
+            revision = await commitScan(db, revision, (state, pages) => {
+                if (resetSection) {
+                    pages.delete(IDBKeyRange.bound([key[0], 1], [key[0], Number.MAX_SAFE_INTEGER]));
+                }
+                pages.put(result, key);
+                state.put(progress, 'progress');
+            });
+        }
+
+        const profile = location.origin + '/users/' + encodeURIComponent(username);
+        const scanNotice = '扫描期间请暂停浏览 AO3，继续浏览可能导致统计不准确。';
+        const pageCounts = {};
+        let inboxTotal = 0;
+        let historyDisabled = false;
+        const sectionNames = { works: '作品列表', inbox: '收件箱', readings: '阅读历史' };
+        async function scanPages(section, start, end, parse, consume, reuseTail, verifyTail) {
+            let total = 1;
+            const label = page => '正在扫描' + sectionNames[section] + ' · 第 ' + page + ' 页';
+            const read = (page, recheck = false) => request(label(page), start + (end - start) * (page - 1) / total,
+                profile + '/' + section + '?page=' + page,
+                (doc, responseUrl) => {
+                    if (section === 'readings' && page === 1 && historyIsDisabled(doc, responseUrl, profile)) {
+                        return { disabled: true };
+                    }
+                    return parseListPage(doc, section, page, parse);
+                }, recheck || (section === 'inbox' && progress.rebuildInbox));
+
+            // Probe both ends of a saved run. A new prefix shifts every page boundary.
+            // Reuse the interior only when the shifted rows still match at the far end.
+            let saved = [];
+            for (let page = 1; ; page++) {
+                const result = savedPages.get(JSON.stringify([section, page]));
+                if (result?.format !== SCAN_FORMAT) break;
+                saved.push(result);
+            }
+            const historyPages = section === 'readings' ? [] : null;
+            let checkedFirst = false;
+            let first = await read(1);
+            const priorPages = Math.max(savedCache?.pageCounts?.[section] || 0, saved[0]?.total || 0);
+            // A truncated response can still contain a perfectly valid first page.
+            // Verify a collapse without the HTTP cache, before replacing any checkpoints.
+            if (first.total === 1 && (priorPages > 1 || first.inboxTotal > first.rowCount)) {
+                const checked = await read(1, true);
+                if (checked.total === 1 &&
+                    (checked.inboxTotal > checked.rowCount || first.rowCount !== checked.rowCount ||
+                     JSON.stringify(first.items) !== JSON.stringify(checked.items) ||
+                     (checked.rowCount > 0 && (!forceFullScan || !confirm('两次检查后都只有一页。确认列表确实缩短，允许替换原有多页记录吗？'))))) {
+                    throw new Error('分页信息异常，已保留上次报告。请核对 AO3 页面后点击「完整核对」。');
+                }
+                checkedFirst = checked.total === 1;
+                first = checked;
+            }
+            if (first.disabled) {
+                historyDisabled = true;
+                pageCounts.readings = savedCache?.pageCounts?.readings || 0;
                 return;
             }
-            
-            // Check the date on the work blurb
-            // AO3 shows the last updated date in the datetime element
-            const dateEl = item.querySelector('p.datetime');
-            const dateText = dateEl?.textContent?.trim() || '';
-            const workYear = extractYear(dateText);
-            
-            // Include work if it was updated in the target year or later
-            // We'll do more precise filtering in processIndividualWork
-            if (workYear && workYear >= targetYear) {
-                urlArray.push(link.href);
-                debugLog('   Including work (updated', workYear, '):', link.href);
+            total = first.total;
+            let resume = false;
+            let last;
+            let additions = 0;
+            if (saved.length >= 3 && total >= saved.length && total >= saved[0].total) {
+                const oldHead = saved[0].items;
+                const fresh = first.items;
+                const same = (a, b) => a && b && a.id === b.id &&
+                    !String(a.id).startsWith('missing-') && JSON.stringify(a) === JSON.stringify(b);
+                additions = fresh.findIndex(item => same(item, oldHead[0]));
+                if (additions >= 0 && fresh.length === oldHead.length &&
+                    fresh.slice(additions).every((item, i) => same(item, oldHead[i]))) {
+                    last = await read(saved.length);
+                    const previous = saved[saved.length - 2].items;
+                    const expected = previous.slice(previous.length - additions).concat(saved[saved.length - 1].items);
+                    resume = previous.length >= additions && last.items.length > additions &&
+                        last.items.every((item, i) => same(item, expected[i]));
+                }
             }
-        });
-    }
-    
-    async function processIndividualWork(workUrl, targetYear = null) {
-        // Prevent processing the same work twice in one scan
-        if (processedWorkUrls.has(workUrl)) {
-            debugLog('⏭️ Skipping already processed work:', workUrl);
-            return;
+
+            if (resume && section === 'inbox' && (first.inboxTotal != null || saved[0].inboxTotal != null)) {
+                // A changed inbox can contain deletions or filtered-out comments.
+                resume = saved[0].inboxTotal != null && first.inboxTotal === saved[0].inboxTotal + additions;
+            }
+            if (resume && additions) {
+                const shifted = first.rowCount === first.items.length && saved[0].rowCount === first.rowCount
+                    ? shiftCheckpoints(saved, first, last, additions) : null;
+                if (shifted) {
+                    revision = await commitScan(db, revision, (_, pages) => {
+                        shifted.forEach((row, i) => pages.put(row, [section, i + 1]));
+                    });
+                    saved = shifted;
+                } else {
+                    resume = false;
+                }
+            }
+            // On mismatch discard only this section's stale pages. The previous
+            // complete report and individually saved work details remain intact.
+            if (!resume) {
+                const key = [section, 1];
+                await save(key, label(1), first, savedPages.has(JSON.stringify(key)));
+            }
+            const seenInbox = section === 'inbox' ? new Set() : null;
+            function inboxChanged() {
+                const error = new Error('扫描期间收件箱分页发生变化，已暂停更新。请重新打开报告重试。');
+                error.name = 'InboxChanged';
+                throw error;
+            }
+            let rawCount = 0;
+            let tailProbe;
+            for (let page = 1; page <= total; page++) {
+                let result;
+                if (page === 1) {
+                    result = first;
+                } else if (resume && page < saved.length) {
+                    result = saved[page - 1];
+                } else if (resume && page === saved.length) {
+                    result = last;
+                } else {
+                    result = page === total && tailProbe ? tailProbe : await read(page);
+                    await save([section, page], label(page), result);
+                }
+                if (historyPages) historyPages.push(result);
+                if (seenInbox) {
+                    if (result.total !== first.total ||
+                        (result.inboxTotal != null && first.inboxTotal != null &&
+                         result.inboxTotal !== first.inboxTotal)) inboxChanged();
+                    const ids = result.inboxIds || result.items.map(item => item.id);
+                    const unique = new Set(ids);
+                    if (first.inboxTotal != null && unique.size !== ids.length) inboxChanged();
+                    for (const id of unique) {
+                        if (seenInbox.has(id)) inboxChanged();
+                        seenInbox.add(id);
+                    }
+                }
+                if (!resume || page >= saved.length) total = Math.max(total, result.total);
+                pageCounts[section] = total;
+                for (const item of result.items) consume(item);
+                rawCount += result.rowCount ?? result.items.length;
+
+                // Compare the raw inbox count, not the filtered number of comments
+                // on our own works. A deletion need not change the number of pages.
+                const previousTotal = cache?.pageCounts?.[section];
+                if (!reuseTail || page >= total || !previousTotal || total < previousTotal) continue;
+                if (section === 'inbox') {
+                    if (!inbox.hasOverlap || rawCount !== inbox.items.size) continue;
+                    let expected = first.inboxTotal;
+                    if (expected == null) {
+                        // Some layouts omit the total. Probe the end once instead.
+                        if (!tailProbe) tailProbe = await read(total);
+                        expected = (total - 1) * first.rowCount + tailProbe.rowCount;
+                    }
+                    if (expected !== cache.inboxTotal + inbox.added) continue;
+                    inboxTotal = expected;
+                }
+                if (reuseTail()) {
+                    if (verifyTail) await verifyTail(first.items.length, total);
+                    return;
+                }
+            }
+            if (historyPages && await verifyMissingReadings(savedCache?.readings, history.items,
+                historyPages, read, checkedFirst) === false) {
+                // The next attempt must not reuse the suspect page boundaries.
+                progress.rebuildHistory = true;
+                revision = await commitScan(db, revision, (state, pages) => {
+                    pages.delete(IDBKeyRange.bound(['readings', 1], ['readings', Number.MAX_SAFE_INTEGER]));
+                    state.put(progress, 'progress');
+                });
+                throw new Error('复查时阅读记录发生变化，已保留上次报告。请重新打开报告重试。');
+            }
+            if (section === 'inbox') {
+                if (first.inboxTotal != null && first.inboxTotal !== rawCount) inboxChanged();
+                inboxTotal = rawCount;
+            }
         }
-        processedWorkUrls.add(workUrl);
-        
-        const doc = await fetchPage(workUrl);
-        
+
+        const listings = new Map();
+        await scanPages('works', 1, 5, readListings, item => listings.set(item.id, item));
+        const works = new Map();
+        for (const { id, signature } of listings.values()) {
+            const old = cache?.works.get(id);
+            if (signature && old?.signature === signature) {
+                works.set(id, old);
+                continue;
+            }
+            const url = location.origin + '/works/' + id;
+            const key = ['work', id];
+            const saved = savedPages.get(JSON.stringify(key));
+            if (signature && saved?.signature === signature) {
+                works.set(id, saved);
+                continue;
+            }
+            const label = '正在扫描作品 · ' + (works.size + 1) + ' / ' + listings.size;
+            const work = await request(label, 5 + 15 * works.size / listings.size, url, doc => readWork(doc, url));
+            work.signature = signature;
+            await save(key, label, work);
+            works.set(id, work);
+        }
+
+        const compatible = cache?.format === SCAN_FORMAT;
+        // Older snapshots may have counted duplicate inbox rows as complete.
+        const completeInbox = compatible && cache.inboxComplete && cache.inboxTotal != null &&
+            (cache.inboxVerified || cache.inboxTotal === cache.comments.size);
+        let inbox = feedMerger(completeInbox && !progress.rebuildInbox ? cache.comments : null);
+        if (works.size) {
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    await scanPages('inbox', 20, 45, doc => readComments(doc, username),
+                        inbox.add, completeInbox && !progress.rebuildInbox ? inbox.reuseTail : null);
+                    break;
+                } catch (error) {
+                    if (error.name !== 'InboxChanged') throw error;
+                    // Invalidate only inbox checkpoints. A second inconsistency
+                    // pauses the update and leaves the last complete report intact.
+                    progress.rebuildInbox = true;
+                    revision = await commitScan(db, revision, (state, pages) => {
+                        pages.delete(IDBKeyRange.bound(['inbox', 1], ['inbox', Number.MAX_SAFE_INTEGER]));
+                        state.put(progress, 'progress');
+                    });
+                    if (attempt) throw error;
+                    for (const key of savedPages.keys()) {
+                        if (JSON.parse(key)[0] === 'inbox') savedPages.delete(key);
+                    }
+                    inbox = feedMerger(null);
+                }
+            }
+        }
+        const history = feedMerger(compatible && !progress.rebuildHistory ? cache.readings : null);
+        const identities = readingIdentities(savedCache, priorVisits);
+        function consumeReading(row) {
+            identities.track(row);
+            history.add(identities.resolve(row));
+        }
+        await scanPages('readings', 45, 98, readHistory, consumeReading, history.reuseTail,
+            async (pageSize, total) => {
+                // Stop at the overlap without fetching unchanged middle or last pages.
+                if (pageSize && Math.ceil(history.items.size / pageSize) === total) return;
+                // Don't commit a suspect merge. Resuming must fetch the remaining history
+                // instead of repeatedly stopping at the same eight matching records.
+                progress.rebuildHistory = true;
+                progress.label = '阅读历史与缓存不一致';
+                progress.savedAt = Date.now();
+                await commitScan(db, revision, state => state.put(progress, 'progress'));
+                const error = new Error('阅读记录与缓存不一致，已保留上次报告。请点「完整核对」，或续扫以重新核对阅读历史。');
+                error.name = 'HistoryMismatch';
+                throw error;
+            });
+
+        // Even an explicit full check must retain earlier annual baselines.
+        const readings = historyDisabled && savedCache?.format === SCAN_FORMAT
+            ? savedCache.readings : history.items;
+        const snapshot = {
+            format: SCAN_FORMAT,
+            year: currentYear(),
+            savedAt: Date.now(),
+            pageCounts,
+            works,
+            inboxComplete: true,
+            inboxVerified: true,
+            inboxTotal,
+            historyDisabled,
+            comments: inbox.items,
+            ...buildReadingArchive(username, savedCache, readings, priorVisits, identities)
+        };
+        snapshot.readingCutoffs = readingCutoffs(savedCache, snapshot.readings, snapshot.readingArchive, snapshot.year);
+        await commitScan(db, revision, (state, pages) => {
+            state.put(snapshot, 'cache');
+            state.delete('progress');
+            state.delete('priorVisits');
+            pages.clear();
+        });
+        return snapshot;
+    }
+
+    // A login redirect, error page or unrecognized layout must never become an empty snapshot.
+    function parseListPage(doc, section, page, parse) {
+        const main = doc.querySelector('#main');
+        const current = main.querySelector('ol.pagination .current, ol.pagination [aria-current="page"]');
+        const total = getTotalPages(doc);
+        const rows = main.querySelectorAll({
+            works: 'li.work.blurb',
+            readings: 'li.reading',
+            inbox: 'li.comment, li[id^="feedback_comment_"], #inbox-form li[role="article"]'
+        }[section]);
+        const heading = main.querySelector('h2.heading')?.textContent.trim() || '';
+        const empty = {
+            works: !!main.querySelector('ol.work.index:not(.reading)') && !main.querySelector('ol.work.index li'),
+            readings: /^(?:My )?History$/i.test(heading) &&
+                /List of History Items/i.test(main.querySelector('h3.landmark')?.textContent || '') &&
+                !main.querySelector('ol.reading.index'),
+            inbox: /My Inbox\s*\(0 comments?\b/i.test(heading)
+        }[section];
+        const count = section === 'inbox' && heading.match(/My Inbox\s*\(\s*([\d,]+)\s+comments?\b/i);
+        const inboxTotal = count ? Number(count[1].replace(/,/g, '')) : null;
+        const items = parse(doc, page);
+        if (doc.querySelector('#main .error, .flash.error') ||
+            total < page || (current && parseInt(current.textContent, 10) !== page) ||
+            (!rows.length && !(empty && page === 1 && total === 1)) ||
+            (section !== 'inbox' && items.length !== rows.length)) {
+            throw new Error('Unexpected ' + section + ' page ' + page + '. Previous report kept. Reopen to retry.');
+        }
+        // Include even the IDs of replies that are excluded from report totals.
+        const inboxIds = section === 'inbox' ? Array.from(rows, inboxRowId).filter(Boolean) : undefined;
+        return { total, items, rowCount: rows.length, inboxTotal, inboxIds, format: SCAN_FORMAT };
+    }
+
+    function readListings(doc) {
+        const listings = [];
+        for (const item of doc.querySelectorAll('li.work.blurb')) {
+            const link = item.querySelector('h4.heading a[href*="/works/"]');
+            const id = link?.getAttribute('href').match(/\/works\/(\d+)/)?.[1];
+            if (!id) continue;
+            const date = item.querySelector('p.datetime')?.textContent.trim();
+            const stats = item.querySelector('dl.stats')?.textContent.trim();
+            const signature = date && stats ? JSON.stringify([
+                date, stats, link.textContent, item.querySelector('.tags')?.textContent,
+                item.querySelector('.fandoms')?.textContent
+            ]) : null;
+            listings.push({ id, signature });
+        }
+        return listings;
+    }
+
+    function readWork(doc, workUrl) {
+        // Read the original publication date from the work page.
         const publishedEl = doc.querySelector('dd.published');
         const pubDateStr = publishedEl?.textContent?.trim() || '';
-        
+
+        // Get status/updated date
         const statusEl = doc.querySelector('dd.status');
         const statusDateStr = statusEl?.textContent?.trim() || pubDateStr;
-        
+
+        // Extract years
         const pubYear = extractYear(pubDateStr);
         const statusYear = extractYear(statusDateStr) || pubYear;
-        
+
         if (!pubYear) {
-            debugLog('⚠️ Could not find published date for:', workUrl);
-            return;
+            throw new Error('Missing publication date for ' + workUrl + '. Check access and retry.');
         }
-        
-        // If targeting a specific year, check if this work is relevant
-        if (targetYear !== null) {
-            const minYear = Math.min(pubYear, statusYear);
-            const maxYear = Math.max(pubYear, statusYear);
-            if (targetYear < minYear || targetYear > maxYear) {
-                // Work doesn't span target year, but still process for completeness
-                // (stats will be allocated proportionally anyway)
-            }
-        }
-        
+
+        // Get work title
         const titleEl = doc.querySelector('h2.title');
         const title = titleEl?.textContent?.trim() || 'Unknown Work';
-        
+
+        // Get stats from the stats section on the work page
         const wordsEl = doc.querySelector('dd.words');
         const kudosEl = doc.querySelector('dd.kudos');
         const commentsEl = doc.querySelector('dd.comments');
         const hitsEl = doc.querySelector('dd.hits');
-        
+
         const words = parseInt(wordsEl?.textContent?.replace(/,/g, '') || '0', 10);
         const kudos = parseInt(kudosEl?.textContent?.replace(/,/g, '') || '0', 10);
         const comments = parseInt(commentsEl?.textContent?.replace(/,/g, '') || '0', 10);
         const hits = parseInt(hitsEl?.textContent?.replace(/,/g, '') || '0', 10);
-        
+
+        // Get tags from the work page (more reliable)
         const fandoms = Array.from(doc.querySelectorAll('dd.fandom a.tag')).map(a => a.textContent?.trim());
         const relationships = Array.from(doc.querySelectorAll('dd.relationship a.tag')).map(a => a.textContent?.trim());
         const freeformTags = Array.from(doc.querySelectorAll('dd.freeform a.tag'))
             .map(a => a.textContent?.trim())
             .filter(tag => !ARCHIVE_WARNINGS.includes(tag));
-        
+
+        // BONUS: Get kudos givers for potential "loyal readers" data
+        // AO3 has the kudos list in various places - try multiple selectors
         let kudosGivers = [];
-        
+
+        // Try the #kudos paragraph (most common location at bottom of work page)
         const kudosP = doc.querySelector('#kudos');
         if (kudosP) {
             kudosGivers = Array.from(kudosP.querySelectorAll('a[href*="/users/"]'))
                 .map(a => a.textContent?.trim())
                 .filter(name => name && name.length > 0);
+            debugLog('   Kudos section found via #kudos, found', kudosGivers.length, 'givers');
         }
-        
+
+        // Try p.kudos or span.kudos
         if (kudosGivers.length === 0) {
             const kudosAlt = doc.querySelector('p.kudos, span.kudos, div.kudos');
             if (kudosAlt) {
                 kudosGivers = Array.from(kudosAlt.querySelectorAll('a[href*="/users/"]'))
                     .map(a => a.textContent?.trim())
                     .filter(name => name && name.length > 0);
+                debugLog('   Kudos section found via .kudos class, found', kudosGivers.length, 'givers');
             }
         }
-        
+
+        // Try looking for kudos section by finding "left kudos" text
         if (kudosGivers.length === 0) {
             const allPs = doc.querySelectorAll('p');
             for (const p of allPs) {
@@ -2772,539 +3080,379 @@
                     kudosGivers = Array.from(p.querySelectorAll('a[href*="/users/"]'))
                         .map(a => a.textContent?.trim())
                         .filter(name => name && name.length > 0);
+                    debugLog('   Kudos section found via "left kudos" text, found', kudosGivers.length, 'givers');
                     break;
                 }
             }
         }
-        
-        debugLog('📝 WORK:', title);
-        debugLog('   Published:', pubYear, '| Updated:', statusYear);
-        debugLog('   Stats:', { words, kudos, comments, hits });
-        
+
+        return {
+            title, workUrl, pubDateStr, statusDateStr, pubYear, statusYear,
+            words, kudos, comments, hits, fandoms, relationships, freeformTags,
+            kudosGivers: [...new Set(kudosGivers)]
+        };
+    }
+
+    // Rounding cumulative shares keeps the sum exact even for a one-kudos work.
+    function annualShare(total, before, after, duration) {
+        return Math.round(total * after / duration) - Math.round(total * before / duration);
+    }
+
+    function addCreatorWork(work) {
+        const {
+            title, workUrl, pubDateStr, statusDateStr, pubYear, statusYear,
+            words, kudos, comments, hits, fandoms, relationships, freeformTags, kudosGivers
+        } = work;
         const pubDate = parseAO3DateToDate(pubDateStr);
         const statusDate = parseAO3DateToDate(statusDateStr) || pubDate;
-        
+
+        // Calculate days in each year for proportional allocation
         const daysPerYear = calculateDaysPerYear(pubDate, statusDate);
         const totalDays = Object.values(daysPerYear).reduce((sum, d) => sum + d, 0);
-        
+
+        debugLog('   Days per year:', daysPerYear, '| Total:', totalDays, 'days');
+
         // Only store debug info when debugging is enabled
         if (CONFIG.DEBUG_MODE) {
             allWorksDebug.push({
                 title,
                 url: workUrl,
+                publishedRaw: pubDateStr,
                 publishedYear: pubYear,
+                publishedDate: pubDate?.toISOString()?.split('T')[0],
+                statusRaw: statusDateStr,
                 statusYear: statusYear,
+                statusDate: statusDate?.toISOString()?.split('T')[0],
+                daysPerYear: JSON.stringify(daysPerYear),
+                totalDays,
                 words,
                 kudos,
                 comments,
                 hits
             });
         }
-        
-        Object.entries(daysPerYear).forEach(([yearStr, days]) => {
-            const year = parseInt(yearStr, 10);
-            
-            // Skip cached years during incremental scan - only update target year
-            if (targetYear !== null && year !== targetYear) {
-                return; // Skip this year - it's already in cache
-            }
-            
-            const proportion = days / totalDays;
-            
+
+        let elapsed = 0;
+        for (const [yearStr, days] of Object.entries(daysPerYear)) {
+            const year = Number(yearStr);
             initYear(year);
             const c = yearlyStats[year].creator;
-            
-            const allocatedWords = Math.round(words * proportion);
-            const allocatedKudos = Math.round(kudos * proportion);
-            const allocatedComments = Math.round(comments * proportion);
-            const allocatedHits = Math.round(hits * proportion);
-            
+            const allocatedWords = annualShare(words, elapsed, elapsed + days, totalDays);
+            const allocatedKudos = annualShare(kudos, elapsed, elapsed + days, totalDays);
+            const allocatedHits = annualShare(hits, elapsed, elapsed + days, totalDays);
+            elapsed += days;
+            if (year === pubYear) c.published++;
             c.works++;
             c.words += allocatedWords;
             c.kudos += allocatedKudos;
-            c.comments += allocatedComments;
             c.hits += allocatedHits;
-            
-            // Check for duplicate before adding to topWorks
-            const existingWork = c.topWorks.find(w => w.url === workUrl);
-            if (!existingWork) {
-                c.topWorks.push({
-                    title,
-                    url: workUrl,
-                    kudos,
-                    comments,
-                    hits,
-                    score: kudos + comments * 2
-                });
-            }
-            
+
+            // Work cards show lifetime stats. Annual comments come from the inbox.
+            c.topWorks.push({ title, url: workUrl, kudos, comments, hits });
             fandoms.forEach(f => addToCounter(c.fandoms, f, allocatedWords));
-            relationships.forEach(r => addToCounter(c.relationships, r, allocatedWords));
+            for (const relationship of new Set(relationships)) {
+                addToCounter(c.relationships, relationship, allocatedWords);
+                addToCounter(c.relationshipWorks, relationship);
+            }
             freeformTags.forEach(t => addToCounter(c.tags, t, 1));
-            
+
+            // Track kudos givers for this year
+            // For simplicity, we add them to all years the work spans
             kudosGivers.forEach(giver => addToCounter(c.kudosGivers, giver, 1));
-        });
-    }
-
-    async function fetchInboxComments(username, targetYear = null, startPage = 1) {
-        const baseUrl = `https://archiveofourown.org/users/${username}/inbox`;
-        
-        const yearLabel = targetYear ? ` (${targetYear} only)` : '';
-        const resumeLabel = startPage > 1 ? ` (resuming from page ${startPage})` : '';
-        updateProgress('Scanning your inbox...', `Fetching page ${startPage}${yearLabel}${resumeLabel}`, 25);
-        
-        try {
-            const firstPage = await fetchPage(`${baseUrl}?page=${startPage}`);
-            const totalPages = Math.min(getTotalPages(firstPage), CONFIG.MAX_INBOX_PAGES);
-            
-            let shouldStop = processInboxPage(firstPage, username, targetYear);
-            
-            // Save initial progress
-            if (startPage === 1) {
-                saveProgress(username, 'inbox', 1, yearlyStats);
-            }
-            
-            for (let page = startPage + 1; page <= totalPages; page++) {
-                // Early termination: stop scanning if we've hit entries older than target year
-                if (shouldStop && targetYear) {
-                    debugLog(`💬 Stopping inbox scan at page ${page} - found entries older than ${targetYear}`);
-                    break;
-                }
-                
-                await sleep(CONFIG.REQUEST_DELAY);
-                updateProgress('Scanning your inbox...', `Fetching page ${page} of ${totalPages}${yearLabel}`, 25 + (page / totalPages) * 15);
-                
-                const doc = await fetchPage(`${baseUrl}?page=${page}`);
-                shouldStop = processInboxPage(doc, username, targetYear);
-                
-                // Save progress periodically
-                if (page % CONFIG.SAVE_INTERVAL === 0) {
-                    saveProgress(username, 'inbox', page, yearlyStats);
-                }
-            }
-        } catch (e) {
-            console.warn('[AO3 Journey] Inbox scan failed:', e);
         }
     }
 
-    /**
-     * Process inbox page to extract commenter data
-     * @param {Document} doc - The page document
-     * @param {string} myUsername - Current user's username
-     * @param {number|null} targetYear - If set, only count comments from this year
-     * @returns {boolean} - True if we found entries older than targetYear (signal to stop scanning)
-     */
-    function processInboxPage(doc, myUsername, targetYear = null) {
-        const commentItems = doc.querySelectorAll('li.comment, li[role="article"], #inbox li, .inbox li');
-        const items = commentItems.length > 0 ? commentItems : doc.querySelectorAll('#main li');
-        let foundOlderEntry = false;
-        
-        const BLOCKED_NAMES = [
-            'Reply', 'Delete', 'Edit', 'Spam', 'Select', 'Mark Read', 'Mark Unread',
-            'Delete From Inbox', 'Select All', 'Select None',
-            'Dashboard', 'Profile', 'Preferences', 'Skins', 'Works', 'Drafts', 
-            'Series', 'Bookmarks', 'Collections', 'Inbox', 'Statistics', 
-            'History', 'Subscriptions', 'Sign-ups', 'Assignments', 'Claims',
-            'Previous', 'Next', 'Log In', 'Log Out', 'Sign Up',
-            'Anonymous', 'Guest',
-        ];
-        
-        items.forEach(item => {
-            const headingEl = item.querySelector('h4.heading');
-            if (!headingEl) return;
-            
-            const authorLink = headingEl.querySelector('a[href*="/users/"]');
-            if (!authorLink) return;
-            
-            const commenterName = authorLink.textContent?.trim();
-            
-            if (!commenterName || commenterName === myUsername) return;
-            
-            if (BLOCKED_NAMES.some(blocked => 
-                commenterName.toLowerCase() === blocked.toLowerCase())) {
-                return;
-            }
-            
-            if (commenterName.length < 2) return;
-            
-            const timeText = item.textContent || '';
-            const relativeTimeMatch = timeText.match(/(\d+\s*(?:second|minute|hour|day|week|month|year)s?\s*ago|yesterday|today|a\s+(?:day|week|month|year)\s*ago|less than)/i);
-            
-            let year = null;
-            
-            if (relativeTimeMatch) {
-                year = parseRelativeTime(relativeTimeMatch[0]);
-            } else {
-                year = extractYear(timeText);
-            }
-            
-            if (!year) {
-                year = new Date().getFullYear();
-            }
-            
-            // Skip if not in target year (for incremental scans)
-            if (targetYear !== null && year !== targetYear) {
-                if (year < targetYear) {
-                    foundOlderEntry = true;
-                }
-                return;
-            }
-            
-            initYear(year);
-            addToCounter(yearlyStats[year].creator.commenters, commenterName, 1);
-        });
-        
-        return foundOlderEntry;
+    // Inbox timestamps may be exact, or rounded phrases such as "about a month ago".
+    function commentYear(stamp, now = new Date()) {
+        if (!stamp) return null;
+        const text = stamp.textContent.trim();
+        for (const value of [stamp.getAttribute('datetime'), stamp.querySelector('time')?.dateTime,
+            stamp.title, text]) {
+            if (/\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b/i.test(value || '')) continue;
+            const year = extractYear(value);
+            if (year) return year;
+        }
+        if (/\b(today|just now)\b/i.test(text)) return now.getFullYear();
+        const match = text.toLowerCase().replace(/yesterday/, '1 day ago')
+            .match(/\b(\d+|an?|one)\s+(second|minute|hour|day|week|month|year)s?\b/);
+        if (!match) return null;
+        const n = Number(match[1]) || 1;
+        const unit = match[2];
+        const date = new Date(now);
+        if (unit === 'year' || unit === 'month') {
+            // Avoid rolling Dec 31 forward when subtracting months from a 31st.
+            date.setDate(1);
+            date.setMonth(date.getMonth() - n * (unit === 'year' ? 12 : 1));
+        } else if (unit === 'day' || unit === 'week') {
+            date.setDate(date.getDate() - n * (unit === 'week' ? 7 : 1));
+        } else {
+            date.setTime(date.getTime() - n * { hour: 3600, minute: 60, second: 1 }[unit] * 1000);
+        }
+        return date.getFullYear();
     }
 
-    async function fetchReadingHistory(username, targetYear = null, startPage = 1) {
-        const baseUrl = `https://archiveofourown.org/users/${username}/readings`;
-        
-        const yearLabel = targetYear ? ` (${targetYear} only)` : '';
-        const resumeLabel = startPage > 1 ? ` (resuming from page ${startPage})` : '';
-        updateProgress('Scanning reading history...', `Fetching page ${startPage}${yearLabel}${resumeLabel}`, 45);
-        
-        const firstPage = await fetchPage(`${baseUrl}?page=${startPage}`);
-        const totalPages = getTotalPages(firstPage);
-        
-        let shouldStop = processReadingsPage(firstPage, targetYear);
-        
-        // Save initial progress
-        if (startPage === 1) {
-            saveProgress(username, 'history', 1, yearlyStats);
-        }
-        
-        for (let page = startPage + 1; page <= totalPages; page++) {
-            // Early termination: stop scanning if we've hit entries older than target year
-            if (shouldStop && targetYear) {
-                debugLog(`📖 Stopping reading history scan at page ${page} - found entries older than ${targetYear}`);
-                updateProgress('Scanning reading history...', `Done! Stopped at page ${page-1} (older entries skipped)`, 95);
-                break;
-            }
-            
-            await sleep(CONFIG.REQUEST_DELAY);
-            updateProgress('Scanning reading history...', `Fetching page ${page} of ${totalPages}${yearLabel}`, 45 + (page / totalPages) * 50);
-            
-            const doc = await fetchPage(`${baseUrl}?page=${page}`);
-            shouldStop = processReadingsPage(doc, targetYear);
-            
-            // Save progress periodically
-            if (page % CONFIG.SAVE_INTERVAL === 0) {
-                saveProgress(username, 'history', page, yearlyStats);
-            }
-        }
+    function inboxRowId(item) {
+        return item.id.match(/^(?:feedback_)?comment_(\d+)$/)?.[1]
+            || item.querySelector('a[href*="/comments/"]')?.getAttribute('href').match(/\/comments\/(\d+)/)?.[1];
     }
 
-    /**
-     * Process reading history page
-     * @param {Document} doc - The page document
-     * @param {number|null} targetYear - If set, only count readings from this year
-     * @returns {boolean} - True if we found entries older than targetYear (signal to stop scanning)
-     */
-    function processReadingsPage(doc, targetYear = null) {
-        const items = doc.querySelectorAll('li.reading');
-        let foundOlderEntry = false;
-        
-        items.forEach(item => {
-            // Get the "Last visited" heading which contains the date
-            const viewedHeading = item.querySelector('h4.viewed.heading');
-            const viewedText = viewedHeading?.textContent || '';
-            
-            // Extract year from "Last visited: 25 Dec 2024"
-            const year = extractYear(viewedText);
+    function readComments(doc, myUsername) {
+        const comments = [];
+        for (const item of doc.querySelectorAll('#main li.comment, #main #inbox-form li[role="article"], #main li[id^="feedback_comment_"]')) {
+            const heading = item.querySelector('h4.heading');
+            if (!heading) {
+                if (item.querySelector('.message')) continue; // hidden for review
+                throw new Error('Unrecognized inbox entry. Check the inbox and retry.');
+            }
+            const workLink = heading.querySelector('a[href*="/works/"]');
+            const workId = workLink?.getAttribute('href').match(/\/works\/(\d+)/)?.[1];
+            if (!workId) continue; // Admin posts, tags and deleted works.
+            const author = heading.querySelector('a[href*="/users/"]');
+            const login = author?.getAttribute('href').match(/\/users\/([^/?#]+)/)?.[1];
+            if (login?.toLowerCase() === myUsername.toLowerCase()) continue;
+            const year = commentYear(item.querySelector('.posted.datetime, .datetime, time[datetime]'));
+            const id = inboxRowId(item);
+            if (!year || !id) throw new Error('Unrecognized inbox comment. Check the inbox and retry.');
+            // Count guests in the total without conflating anonymous identities in rankings.
+            comments.push({ id, workId, year, commenterName: author?.textContent.trim() || null });
+        }
+        return comments;
+    }
+
+    function isMatureReading(item) {
+        const symbols = item.querySelector('.required-tags');
+        const rating = (symbols || item).querySelector('span.rating');
+        if (!rating) return false;
+        if (rating.classList.contains('rating-explicit') || rating.classList.contains('rating-mature')) return true;
+        if (Array.from(rating.classList).some(name => name.startsWith('rating-'))) return false;
+        return /^(mature|explicit)$/i.test((rating.title || rating.textContent).trim());
+    }
+
+    function readHistory(doc, page) {
+        const readings = [];
+        doc.querySelectorAll('li.reading').forEach((item, index) => {
+            const viewed = item.querySelector('h4.viewed.heading')?.textContent || '';
+            const year = extractYear(viewed);
             if (!year) return;
-            
-            // Skip if not in target year (for incremental scans)
-            if (targetYear !== null && year !== targetYear) {
-                // If this entry is older than target year, mark for early termination
-                if (year < targetYear) {
-                    foundOlderEntry = true;
-                }
-                return;
-            }
-            
-            initYear(year);
-            const r = yearlyStats[year].reader;
-            
-            const visitMatch = viewedText.match(/Visited\s+(\d+)\s+time/i);
-            const visits = visitMatch ? parseInt(visitMatch[1], 10) : 1;
-            
-            const titleLink = item.querySelector('h4.heading a:first-child');
-            const title = titleLink?.textContent?.trim() || 'Unknown Work';
-            const workUrl = titleLink?.href || '#';
-            
-            // Check if this work was already counted in this year
-            const isNewWork = !r.workVisits[title];
-            
-            if (!r.workVisits[title]) {
-                r.workVisits[title] = { visits: 0, url: workUrl };
-            }
-            r.workVisits[title].visits += visits;
-            
-            // Only count fics and words once per unique work
-            if (isNewWork) {
-                r.fics++;
-                const words = parseInt(item.querySelector('dd.words')?.textContent?.replace(/,/g, '') || '0', 10);
-                r.words += words;
-            }
-            
-            const ratingTag = item.querySelector('span.rating');
-            const ratingText = ratingTag?.textContent?.trim()?.toLowerCase() || '';
-            const isMatureOrExplicit = ratingText.includes('mature') || ratingText.includes('explicit') ||
-                                       item.textContent?.includes('Mature') || item.textContent?.includes('Explicit');
-            if (isMatureOrExplicit) {
-                r.matureClicks += visits;
-            }
-            
-            // Extract author name for favorite author tracking
-            const authorLink = item.querySelector('h4.heading a[rel="author"]');
-            const authorName = authorLink?.textContent?.trim();
-            
-            if (authorName) {
-                if (!r.authors[authorName]) {
-                    r.authors[authorName] = {
-                        works: [],  // Changed from Set to Array for JSON serialization
-                        visits: 0,
-                        topWork: null,
-                        topWorkVisits: 0
-                    };
-                }
-                // Add work to array if not already present
-                if (!r.authors[authorName].works.includes(title)) {
-                    r.authors[authorName].works.push(title);
-                }
-                r.authors[authorName].visits += visits;
-                
-                // Track top work for this author
-                if (visits > (r.authors[authorName].topWorkVisits || 0)) {
-                    r.authors[authorName].topWork = title;
-                    r.authors[authorName].topWorkVisits = visits;
-                }
-            }
-            
-            const fandoms = Array.from(item.querySelectorAll('h5.fandoms a.tag')).map(a => a.textContent?.trim());
-            const relationships = Array.from(item.querySelectorAll('li.relationships a.tag')).map(a => a.textContent?.trim());
-            const freeformTags = Array.from(item.querySelectorAll('li.freeforms a.tag'))
-                .map(a => a.textContent?.trim())
-                .filter(tag => !ARCHIVE_WARNINGS.includes(tag));
-            
-            fandoms.forEach(f => addToCounter(r.fandoms, f, 1));
-            relationships.forEach(rel => addToCounter(r.relationships, rel, 1));
-            freeformTags.forEach(t => addToCounter(r.tags, t, 1));
+
+            const link = item.querySelector('h4.heading a[href*="/works/"]');
+            const workId = link?.getAttribute('href').match(/\/works\/(\d+)/)?.[1]
+                || item.id.match(/^work_(\d+)$/)?.[1];
+            // Deleted works retain a reading ID in AO3's removal form. Never
+            // submit the form or use its page number as part of the identity.
+            const form = item.querySelector('form[action*="/readings/"]');
+            const readingId = form?.getAttribute('action').match(/\/readings\/(\d+)/)?.[1]
+                || item.querySelector('input[type="hidden"][name="reading"]')?.value.match(/^\d+$/)?.[0]
+                || item.querySelector('a[href*="/readings/"]')?.getAttribute('href').match(/\/readings\/(\d+)/)?.[1];
+            const visits = viewed.match(/Visited\s+([\d,]+)\s+time/i);
+            const tags = selector => Array.from(item.querySelectorAll(selector), a => a.textContent.trim());
+            readings.push({
+                readingId,
+                ...(item.classList.contains('deleted') ? { deletedWork: true } : {}),
+                id: workId || (readingId ? 'reading-' + readingId : 'missing-' + year + '-' + page + '-' + index),
+                year,
+                title: link?.textContent.trim() || 'Unknown Work',
+                url: workId ? location.origin + '/works/' + workId : '#',
+                visits: visits ? Number(visits[1].replace(/,/g, '')) : 1,
+                words: Number(item.querySelector('dd.words')?.textContent.replace(/,/g, '')) || 0,
+                mature: isMatureReading(item),
+                author: item.querySelector('h4.heading a[rel="author"]')?.textContent.trim(),
+                fandoms: tags('h5.fandoms a.tag'),
+                relationships: tags('li.relationships a.tag'),
+                tags: tags('li.freeforms a.tag').filter(tag => !ARCHIVE_WARNINGS.includes(tag))
+            });
         });
-        
-        return foundOlderEntry;
+        return readings;
+    }
+
+    function addReading(item) {
+        initYear(item.year);
+        const r = yearlyStats[item.year].reader;
+        r.fics++;
+        r.words += item.words;
+        if (item.mature) r.matureClicks += item.visits;
+        r.workVisits[item.id] = { title: item.title, url: item.url, visits: item.visits };
+        if (item.author) {
+            if (!r.authors[item.author]) {
+                r.authors[item.author] = { works: 0, visits: 0, topWork: null, topWorkVisits: 0 };
+            }
+            const author = r.authors[item.author];
+            author.works++;
+            author.visits += item.visits;
+            if (item.visits > author.topWorkVisits) {
+                author.topWork = item.title;
+                author.topWorkVisits = item.visits;
+            }
+        }
+        item.fandoms.forEach(tag => addToCounter(r.fandoms, tag));
+        item.relationships.forEach(tag => addToCounter(r.relationships, tag));
+        item.tags.forEach(tag => addToCounter(r.tags, tag));
     }
 
     // ==================== MAIN SCAN ====================
 
-    async function startScan(forceFullScan = false) {
-        if (isScanning) {
-            debugLog('Already scanning, skipping...');
-            return;
-        }
-        isScanning = true;
-        isIncrementalScan = false;
-        cachedYears = [];
-        
-        debugLog('🚀 Starting scan...', forceFullScan ? '(FULL)' : '(checking cache)');
-        
-        // Force UI update immediately
-        const progressView = document.getElementById('progress-view');
-        const progressTitle = document.getElementById('progress-title');
-        const progressStatus = document.getElementById('progress-status');
-        
-        if (progressTitle) progressTitle.innerHTML = '正在创建你的AO3年度报告<span class="dots"></span>';
-        if (progressStatus) progressStatus.textContent = '正在准备...';
-        
-        // Reset stats
+    function displaySnapshot(snapshot, username) {
+        const wrapper = document.getElementById('journey-wrapper');
+        const overlay = document.getElementById('journey-overlay');
+        const selected = wrapper.querySelector('.year-tab.active')?.dataset.year;
+        const page = wrapper.querySelector('.page-dot.active')?.dataset.page;
+        const scrollTop = overlay.scrollTop;
+
         yearlyStats = {};
         allWorksDebug = [];
-        processedWorkUrls = new Set(); // Reset processed URLs tracker
-        
-        // Small delay to ensure UI updates (Safari needs this)
-        await new Promise(resolve => setTimeout(resolve, 200));
-        
-        let username = null;
-        try {
-            username = getLoggedInUsername();
-            debugLog('Username found:', username);
-        } catch (e) {
-            debugLog('Error getting username:', e);
+        for (const work of snapshot.works.values()) addCreatorWork(work);
+        if (snapshot.works.size) {
+            for (const { workId, year, commenterName } of snapshot.comments.values()) {
+                if (!snapshot.works.has(workId)) continue;
+                initYear(year);
+                const creator = yearlyStats[year].creator;
+                creator.comments++;
+                if (commenterName) addToCounter(creator.commenters, commenterName);
+            }
         }
-        
-        // Update the title with username
-        const titleEl = document.getElementById('journey-title');
-        if (titleEl && username) {
-            titleEl.textContent = `AO3 Journey for ${username}`;
+        if (!snapshot.historyDisabled) {
+            addAnnualReadings(snapshot);
         }
-        
-        if (!username) {
-            // Show a user-friendly error for not logged in
-            if (progressView) {
-                progressView.innerHTML = `
-                    <div style="text-align: center; padding: 40px 20px;">
-                        <div style="font-size: 48px; margin-bottom: 20px;">🔐</div>
-                        <div style="font-size: 1.3em; font-weight: 700; color: #990000; margin-bottom: 15px;">
-                            请先登录 AO3
-                        </div>
-                        <div style="color: #666; font-size: 14px; margin-bottom: 20px; line-height: 1.6;">
-                            Please log in to AO3 first to view your journey.<br>
-                            点击右上角的 "Log In" 登录后再试。
-                        </div>
-                        <a href="https://archiveofourown.org/users/login" 
-                           style="display: inline-block; background: linear-gradient(135deg, #990000 0%, #cc0000 100%); 
-                                  color: white; padding: 12px 24px; border-radius: 25px; text-decoration: none; 
-                                  font-weight: bold; font-size: 14px;">
-                            Log In to AO3
-                        </a>
-                    </div>
-                `;
-            }
-            debugLog('❌ No username found - user is not logged in');
-            isScanning = false;
-            return;
+
+        if (CONFIG.DEBUG_MODE) {
+            window.ao3JourneyData = yearlyStats;
+            window.ao3WorksDebug = allWorksDebug;
         }
-        
-        try {
-            const currentYear = new Date().getFullYear();
-            let scanScope;
-            let resumeProgress = null;
-            let resumeStartPage = 1;
-            let resumeStage = null;
-            
-            // Check for incomplete scan progress (unless forcing full scan)
-            if (!forceFullScan) {
-                resumeProgress = loadProgress(username);
-                
-                if (resumeProgress) {
-                    // Found incomplete scan - offer to resume
-                    const resumeChoice = confirm(
-                        `🔄 发现未完成的扫描\nFound incomplete scan from ${new Date(resumeProgress.savedAt).toLocaleString()}\n\n` +
-                        `Stage: ${resumeProgress.stage}, Page: ${resumeProgress.lastPage}\n\n` +
-                        `点击 "确定" 继续扫描，或 "取消" 重新开始\n` +
-                        `Click OK to resume, or Cancel to start fresh`
-                    );
-                    
-                    if (resumeChoice) {
-                        // Resume from saved progress
-                        debugLog('📥 Resuming from saved progress:', resumeProgress.stage, 'page', resumeProgress.lastPage);
-                        yearlyStats = resumeProgress.data || {};
-                        resumeStage = resumeProgress.stage;
-                        resumeStartPage = resumeProgress.lastPage + 1;
-                        updateProgress('恢复扫描进度...', `Resuming from ${resumeProgress.stage} page ${resumeProgress.lastPage}...`, 10);
-                        await sleep(300);
-                    } else {
-                        // User chose to start fresh
-                        clearProgress();
-                        resumeProgress = null;
-                    }
-                }
-            }
-            
-            // Check cache unless forcing full scan or resuming
-            if (!forceFullScan && !resumeProgress) {
-                scanScope = determineScanScope(username);
-                
-                if (scanScope.cachedData) {
-                    // Load cached data for past years
-                    debugLog('📦 Loading cached data for years:', scanScope.cachedYears);
-                    updateProgress('加载缓存数据...', 'Loading cached data...', 5);
-                    
-                    // Copy cached years into yearlyStats
-                    for (const year of scanScope.cachedYears) {
-                        if (scanScope.cachedData[year]) {
-                            yearlyStats[year] = scanScope.cachedData[year];
-                        }
-                    }
-                    
-                    cachedYears = scanScope.cachedYears;
-                    isIncrementalScan = true;
-                    
-                    debugLog('✅ Loaded', cachedYears.length, 'years from cache');
-                    debugLog('🔄 Will scan current year:', currentYear);
-                    
-                    await sleep(300);
-                }
-            } else if (forceFullScan) {
-                debugLog('🔄 Force full scan requested - ignoring cache');
-                clearCache();
-            }
-            
-            // Update progress message based on scan type
-            if (isIncrementalScan) {
-                updateProgress(`扫描 ${currentYear} 年数据...`, `Scanning ${currentYear} data (${cachedYears.length} years cached)`, 10);
-                // IMPORTANT: Reset current year's data to avoid accumulation
-                delete yearlyStats[currentYear];
-                debugLog(`🧹 Reset ${currentYear} data to avoid accumulation`);
-            } else if (!resumeProgress) {
-                updateProgress('扫描所有数据...', 'Scanning all data...', 5);
-            }
-            
-            // Determine which stages to run based on resume state
-            // Stage order: works -> inbox -> history
-            // If resuming from a stage, skip all previous stages (they're complete)
-            const targetYear = isIncrementalScan ? currentYear : null;
-            
-            // Fetch creator works (skip if resuming from inbox or history)
-            if (!resumeStage || resumeStage === 'works') {
-                debugLog('📚 Starting to fetch creator works...');
-                // Check if resuming works stage with saved work URLs
-                const worksResumeData = (resumeStage === 'works' && resumeProgress?.extra) 
-                    ? resumeProgress.extra 
-                    : null;
-                await fetchCreatorWorks(username, targetYear, worksResumeData);
-            } else {
-                debugLog(`⏭️ Skipping works stage (resuming from ${resumeStage})`);
-            }
-            
-            // Fetch inbox comments (skip if resuming from history)
-            if (!resumeStage || resumeStage === 'works' || resumeStage === 'inbox') {
-                debugLog('📬 Starting to fetch inbox comments...');
-                const inboxStartPage = (resumeStage === 'inbox') ? resumeStartPage : 1;
-                await fetchInboxComments(username, targetYear, inboxStartPage);
-            } else if (resumeStage === 'history') {
-                debugLog('⏭️ Skipping inbox stage (resuming from history)');
-            }
-            
-            // Fetch reading history (always run, may resume from specific page)
-            debugLog('📖 Starting to fetch reading history...');
-            const historyStartPage = (resumeStage === 'history') ? resumeStartPage : 1;
-            await fetchReadingHistory(username, targetYear, historyStartPage);
-            
-            updateProgress('正在生成报告...', 'Almost done!', 98);
-            await new Promise(resolve => setTimeout(resolve, 500));
-            
-            // Save to cache after successful scan
-            saveCache(username, yearlyStats);
-            clearProgress(); // Clear incremental progress - scan completed successfully
-            debugLog('💾 Data saved to cache');
-            
-            debugLog('✅ SCAN COMPLETE');
-            debugLog('Years found:', Object.keys(yearlyStats).sort());
-            
-            if (CONFIG.DEBUG_MODE) {
-                window.ao3JourneyData = yearlyStats;
-                window.ao3WorksDebug = allWorksDebug;
-            }
-            
-            renderResults();
-        } catch (error) {
-            console.error('[AO3 Journey] Scan failed:', error);
-            debugLog('❌ Scan error:', error.message, error.stack);
-            updateProgress('扫描出错', error.message);
+        document.getElementById('journey-header').classList.remove('hidden');
+        document.getElementById('annual-report-banner').textContent = '';
+        wrapper.classList.remove('annual-report-active');
+        renderResults();
+        completedUser = username;
+        displayedAt = snapshot.savedAt;
+
+        // Retain the reader's place when the background update finishes.
+        if (selected && yearlyStats[selected]) {
+            wrapper.querySelector('.year-tab[data-year="' + selected + '"]')?.click();
+        } else if (yearlyStats[CONFIG.REPORT_YEAR] && hasConfirmedAnnualReport) {
+            document.getElementById('confirm-yes-btn')?.click();
+            if (page) wrapper.querySelector('.page-dot[data-page="' + page + '"]')?.click();
         }
-        
-        isScanning = false;
+        overlay.scrollTop = scrollTop;
     }
-    
-    // Alias for backwards compatibility
-    async function startFullScan() {
-        return startScan(false);
+
+    function savedTime(snapshot) {
+        return snapshot.savedAt ? new Date(snapshot.savedAt).toLocaleString() : '';
+    }
+
+    async function startScan(forceFullScan = false) {
+        if (isScanning) return;
+        isScanning = true;
+        const refreshBtn = document.getElementById('refresh-journey');
+        const exportBtn = document.getElementById('export-journey');
+        const status = document.getElementById('journey-sync');
+        const step = document.getElementById('journey-sync-step');
+        step.textContent = '';
+        refreshBtn.disabled = true;
+        const recheck = document.getElementById('journey-recheck');
+        recheck.hidden = true;
+        let db;
+        try {
+            const username = getLoggedInUsername();
+            if (!username || completedUser !== username) {
+                completedUser = null;
+                hasConfirmedAnnualReport = false;
+                status.textContent = '';
+                document.getElementById('journey-header').classList.remove('hidden');
+                document.getElementById('journey-wrapper').classList.remove('year-selected', 'annual-report-active');
+                document.getElementById('year-tabs').textContent = '';
+                document.getElementById('annual-report-banner').textContent = '';
+                document.getElementById('year-content').textContent = '';
+                document.getElementById('results-view').style.display = 'none';
+                document.getElementById('progress-view').style.display = 'block';
+                exportBtn.classList.remove('visible');
+                refreshBtn.classList.remove('visible');
+            }
+            if (!username) {
+                updateProgress('请先登录 AO3', '登录后重新打开报告。', 0);
+                return;
+            }
+            updateProgress('准备扫描…', '正在检查已保存的进度', 0);
+            db = await openScanDatabase(username);
+            const revision = (await readState(db, 'revision')) || 0;
+            const cache = await readState(db, 'cache');
+            if (cache?.format === SCAN_FORMAT && (!completedUser || cache.savedAt !== displayedAt)) {
+                while (exportBtn.disabled) await sleep(100);
+                displaySnapshot(cache, username);
+            }
+            if (completedUser) {
+                const timestamp = cache && savedTime(cache);
+                status.textContent = timestamp ? '后台更新中 · 上次保存 ' + timestamp : '正在后台更新报告…';
+            }
+
+            const snapshot = await runScan(db, username, forceFullScan, cache, revision);
+            // Avoid replacing the report while html2canvas is cloning it.
+            while (exportBtn.disabled) await sleep(100);
+            if (getLoggedInUsername() !== username) throw new Error('AO3 account changed. Reopen Journey.');
+            displaySnapshot(snapshot, username);
+            status.textContent = snapshot.historyDisabled
+                ? '阅读历史已关闭，仅显示创作数据。可在 Preferences 中开启 History。'
+                : '已更新 · ' + savedTime(snapshot);
+        } catch (error) {
+            console.error('[AO3 Journey] Scan paused:', error);
+            if (error.name === 'HistoryMismatch') {
+                status.textContent = error.message;
+                return;
+            }
+            const detail = error.name === 'QuotaExceededError'
+                ? 'Browser storage is full. Free space before retrying.'
+                : error.message;
+            if (completedUser) {
+                status.textContent = '正在显示已保存的报告 · 更新已暂停，重新打开即可重试。' + detail;
+            } else {
+                updateProgress('扫描已暂停，请关闭并重新打开报告重试 · Close and reopen Journey to retry', detail);
+            }
+        } finally {
+            step.textContent = '';
+            db?.close();
+            refreshBtn.disabled = false;
+            recheck.hidden = !completedUser;
+            isScanning = false;
+        }
     }
 
     // ==================== RENDERING ====================
     // (Same rendering functions as Tampermonkey version)
+
+    function yearHeading(title, username) {
+        return `<h3 class="section-title">
+            <span class="year-brand">
+                <img src="/images/ao3_logos/logo_42.png" alt="">
+                <span class="year-brand-full">Archive of Our Own</span>
+            </span>
+            <span class="year-heading">
+                <span>${title}</span>
+                ${username ? `<small>${escapeHtml(username)}</small>` : ''}
+            </span>
+        </h3>`;
+    }
+
+    function yearNumber(value) {
+        const text = value.toLocaleString();
+        return `<div class="stat-value${text.length > 9 ? ' long-number' : ''}">${text}</div>`;
+    }
+
+    // Local line icons keep the subsection labels consistent in PNG exports.
+    const YEAR_ICONS = {
+        trophy: '<path d="M8 3h8v9a4 4 0 0 1-8 0zM8 5H3v2a5 5 0 0 0 5 5m8-7h5v2a5 5 0 0 1-5 5m-4 4v5m-4 0h8"/>',
+        readers: '<circle cx="9" cy="8" r="4"/><path d="M2 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1m0-16a4 4 0 0 1 0 8m2 3q4 1 4 5"/>',
+        circles: '<circle cx="9" cy="10" r="7"/><circle cx="15" cy="14" r="7"/>',
+        heart: '<path d="M12 21L4 13C-3 5 7 0 12 7 17 0 27 5 20 13Z"/>',
+        book: '<path d="M12 6Q6 3 2 5v14q4-2 10 1 6-3 10-1V5q-4-2-10 1v14"/>',
+        tag: '<path d="M3 3h9l10 10-9 9L3 12z"/><circle cx="8" cy="8" r="1"/>',
+        kudos: '<path fill="#a92136" d="M12 21L4 13C-3 5 7 0 12 7 17 0 27 5 20 13Z"/>',
+        comments: '<path d="M5 18A9 8 0 1 1 10 20L4 22z"/><path d="M8 10h8m-8 4h5"/>'
+    };
+
+    function yearIcon(name, color, alt = '') {
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+            fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${YEAR_ICONS[name]}</svg>`;
+        return `<img alt="${alt}" src="data:image/svg+xml,${encodeURIComponent(svg)}">`;
+    }
 
     function renderTopItems(obj, limit = 3, formatValue = null) {
         const sorted = Object.entries(obj)
@@ -3312,7 +3460,7 @@
             .slice(0, limit);
         
         if (sorted.length === 0) {
-            return '<div class="empty-state">No data yet</div>';
+            return '<div class="empty-state">暂无数据</div>';
         }
         
         return sorted.map(([name, value]) => {
@@ -3330,13 +3478,7 @@
         return div.innerHTML;
     }
 
-    function formatWords(num) {
-        if (num >= 1000000) return (num / 1000000).toFixed(1) + 'M';
-        if (num >= 1000) return (num / 1000).toFixed(1) + 'k';
-        return num.toString();
-    }
-
-    function renderConfirmationUI(year = 2025) {
+    function renderConfirmationUI(year = CONFIG.REPORT_YEAR) {
         return `
             <div class="report-confirm-view active" data-year="confirm-${year}">
                 <div class="confirm-container">
@@ -3363,7 +3505,7 @@
         `;
     }
 
-    function renderAnnualReport(year = 2025, username = '') {
+    function renderAnnualReport(year = CONFIG.REPORT_YEAR, username = '') {
         const stats = yearlyStats[year];
         if (!stats) return '';
         
@@ -3372,11 +3514,10 @@
         
         const allYears = Object.keys(yearlyStats).map(y => parseInt(y, 10)).sort((a, b) => a - b);
         const firstYear = allYears[0];
-        const currentYear = new Date().getFullYear();
-        const yearsOnAO3 = currentYear - firstYear + 1;
+        const yearsOnAO3 = year - firstYear + 1;
         
-        const hasCreatorData = c && c.works > 0;
-        let A = '—', B = 0, C = 0, D = '0.0', E = 0, F = 0, G = '—', H = 0, I = 0;
+        const hasCreatorData = c && (c.works > 0 || c.comments > 0);
+        let A = '—', B = 0, C = 0, D = '0.0', E = 0, F = 0, G = '—', I = 0;
         let R = 0, S = 0, T = '0.0';
         
         if (hasCreatorData) {
@@ -3385,11 +3526,9 @@
             S = topRelationship ? topRelationship[1] : 0;
             T = (S / 27000).toFixed(1);
             
-            if (topRelationship && c.words > 0) {
-                R = Math.max(1, Math.round(c.works * (S / c.words)));
-            }
-            
-            B = c.works;
+            R = topRelationship ? c.relationshipWorks[topRelationship[0]] : 0;
+
+            B = c.published;
             C = c.words;
             D = (C / 60000).toFixed(1);
             E = c.kudos;
@@ -3398,19 +3537,11 @@
             const topCommenter = Object.entries(c.commenters || {}).sort((a, b) => b[1] - a[1])[0];
             G = topCommenter ? topCommenter[0] : '—';
             I = topCommenter ? topCommenter[1] : 0;
-            
-            H = (c.kudosGivers && c.kudosGivers[G]) ? c.kudosGivers[G] : 0;
         }
         
         let U = '—', V = 0, W = 0, X = 0;
         if (hasCreatorData && c.topWorks && c.topWorks.length > 0) {
-            const worksMap = new Map();
-            c.topWorks.forEach(w => {
-                if (!worksMap.has(w.title) || worksMap.get(w.title).kudos < w.kudos) {
-                    worksMap.set(w.title, w);
-                }
-            });
-            const sortedByKudos = Array.from(worksMap.values()).sort((a, b) => b.kudos - a.kudos);
+            const sortedByKudos = [...c.topWorks].sort((a, b) => b.kudos - a.kudos);
             if (sortedByKudos.length > 0) {
                 const topWork = sortedByKudos[0];
                 U = topWork.title;
@@ -3432,51 +3563,61 @@
         
         // Calculate favorite author (Y, Z, AA, AB, AC)
         let Y = '—', Z = 0, AA = 0, AB = '—', AC = 0;
-        const authorEntries = Object.entries(r.authors || {});
-        if (authorEntries.length > 0) {
-            // Sort by total visits descending
-            const sortedAuthors = authorEntries.sort((a, b) => b[1].visits - a[1].visits);
-            const topAuthor = sortedAuthors[0];
-            if (topAuthor) {
-                Y = topAuthor[0]; // Author name
-                Z = topAuthor[1].works ? (Array.isArray(topAuthor[1].works) ? topAuthor[1].works.length : 0) : 0; // Number of works
-                AA = topAuthor[1].visits || 0; // Total visits
-                AB = topAuthor[1].topWork || '—'; // Most visited work by this author
-                AC = topAuthor[1].topWorkVisits || 0; // Visits to top work
-            }
+        const topAuthor = Object.entries(r.authors || {}).sort((a, b) => b[1].visits - a[1].visits)[0];
+        if (topAuthor) {
+            Y = topAuthor[0]; // Author name
+            Z = topAuthor[1].works; // # works by this author
+            AA = topAuthor[1].visits; // # visits to this author's works
+            AB = topAuthor[1].topWork || '—'; // Most viewed work by this author
+            AC = topAuthor[1].topWorkVisits || 0; // Views of that work
         }
         
-        // Build Page 1 content (Creator or Reader if no creator)
-        const page1Content = hasCreatorData ? `
+        // The PNG renderer hides pseudo-elements, so keep decorations in the DOM.
+        const corners = ['tl', 'tr', 'bl', 'br'].map(pos =>
+            `<span aria-hidden="true" class="report-corner ${pos}"></span>`
+        ).join('');
+        const rule = '<span aria-hidden="true" class="report-rule"></span>';
+        const diamond = '<span aria-hidden="true" class="report-diamond"></span>';
+        const creatorContent = hasCreatorData ? `
             <div class="page-label">✍️ 创作者报告</div>
             <div class="report-section creator" style="flex: 1;">
+                ${corners}
+                ${B > 0 ? `
                 <div class="report-text">
-                    <span class="report-emoji">✍️</span> ${year}年，你开了 <span class="nowrap"><span class="report-highlight pink">${B}</span> 个坑</span>，写下了 <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${D}</span> 本</span>《朝花夕拾》！
+                    <span class="report-emoji">✍️</span> ${year}年，你开了 <span class="nowrap"><span class="report-highlight coral">${B}</span> 个坑</span>，写下了 <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${D}</span> 本</span>《朝花夕拾》！
                 </div>
-                
-                <div class="report-divider"></div>
-                
+                ` : c.works ? `
                 <div class="report-text">
-                    <span class="report-emoji">💕</span> 你用情最深的cp是 <span class="report-highlight pink">${escapeHtml(A)}</span>，你为它写了 <span class="nowrap"><span class="report-highlight">${R}</span> 个</span>故事，<span class="nowrap"><span class="report-number">${S.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${T}</span> 本</span>《老人与海》
-                </div>
-                
-                <div class="report-divider"></div>
-                
-                ${(E > 0 || F > 0) ? `
-                <div class="report-text">
-                    <span class="report-emoji">❤️</span> ${E > 0 && F > 0 ? `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个Kudos</span>，<span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> 条评论</span>` : E > 0 ? `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个Kudos</span>` : `你收到了 <span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> 条评论</span>`}
+                    <span class="report-emoji">✍️</span> ${year}年，你继续填坑，写下了 <span class="nowrap"><span class="report-number">${C.toLocaleString()}</span> 字</span>！
                 </div>
                 ` : ''}
+
+                ${A !== '—' ? `
+                <div class="report-divider"></div>
                 
+                <div class="report-text">
+                    <span class="report-emoji">💕</span> 你用情最深的cp是 <span class="report-highlight coral">${escapeHtml(A)}</span>，你为它写了 <span class="nowrap"><span class="report-highlight">${R}</span> 个</span>故事，<span class="nowrap"><span class="report-number">${S.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight">${T}</span> 本</span>《老人与海》
+                </div>
+                ` : ''}
+
+                ${(E > 0 || F > 0) ? `
+                ${c.works ? '<div class="report-divider"></div>' : ''}
+                <div class="report-text">
+                    <span class="report-emoji">❤️</span>
+                    ${E ? `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个Kudos</span>。` : ''}
+                    ${F ? `收件箱里有 <span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> 条</span>读者留言。` : ''}
+                </div>
+                ` : ''}
+
                 ${U !== '—' ? `
                 <div class="report-text">
-                    <span class="report-emoji">🏆</span> 你最受欢迎的作品是《<span class="report-highlight pink">${escapeHtml(U)}</span>》，这个故事被翻开过 <span class="nowrap"><span class="report-number">${V.toLocaleString()}</span> 次</span>，${X > 0 ? `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人留下了Kudos</span>，收获了 <span class="nowrap"><span class="report-highlight">${X}</span> 条评论</span>` : `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人都很热爱你的作品，留下了Kudos</span>`}
+                    <span class="report-emoji">🏆</span> 你最受欢迎的作品是《<span class="report-highlight coral">${escapeHtml(U)}</span>》，这个故事累计被翻开过 <span class="nowrap"><span class="report-number">${V.toLocaleString()}</span> 次</span>，${X > 0 ? `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人留下了Kudos</span>，收获了 <span class="nowrap"><span class="report-highlight">${X}</span> 条评论</span>` : `<span class="nowrap">有 <span class="report-highlight">${W}</span> 个人</span>都很热爱你的作品，留下了Kudos`}
                 </div>
                 ` : ''}
                 
                 ${G !== '—' ? `
                 <div class="report-text">
-                    <span class="report-emoji">🥰</span> 最爱你的读者是 <span class="report-highlight green">${escapeHtml(G)}</span>，Ta留下了 <span class="nowrap"><span class="report-highlight">${H}</span> 个Kudos</span>，<span class="nowrap"><span class="report-highlight">${I}</span> 条评论</span>
+                    <span class="report-emoji">🥰</span> 最爱你的读者是 <span class="report-highlight chestnut">${escapeHtml(G)}</span>，Ta留下了 <span class="nowrap"><span class="report-highlight">${I}</span> 条评论</span>
                 </div>
                 ` : ''}
                 
@@ -3486,36 +3627,34 @@
                     <span class="report-emoji">🏠</span> 今年，你也撑起了这个家！<span class="report-emoji">🏠</span>
                 </div>
             </div>
-            <div class="report-footer" style="margin-top: auto;">
-                <div class="report-decoration">✦ ✦ ✦</div>
-                <div class="report-quote">到了八十岁，也要继续搞同人！</div>
-                <div class="report-blessing">愿你永远热爱，永远自由</div>
-                <div class="report-decoration-end">🌸</div>
-            </div>
-        ` : `
+        ` : '';
+
+        // Use the same reader card on its own or as the second page.
+        const readerContent = `
             <div class="page-label">📖 阅读者报告</div>
             <div class="report-section reader" style="flex: 1;">
+                ${corners}
                 <div class="report-text">
-                    <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight blue">${L}</span> 本</span>《红楼梦》
+                    <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight amber">${L}</span> 本</span>《红楼梦》
                 </div>
                 
                 <div class="report-divider"></div>
                 
                 <div class="report-text">
-                    <span class="report-emoji">🚗</span> 你点击了 <span class="nowrap"><span class="report-number">${M.toLocaleString()}</span> 次</span><span style="font-weight:700; color:#000; font-size:1.1em;">"Yes, Continue"</span>！
+                    <span class="report-emoji">🚗</span> 你点击了 <span class="nowrap"><span class="report-number">${M.toLocaleString()}</span> 次</span><span style="font-weight:700; color:${THEME.ink}; font-size:1.1em;">"Yes, Continue"</span>${M >= 600 ? `，足够填满 <span class="nowrap"><span class="report-highlight">${N}</span> 个</span>上海浦东停车场！` : `！`}
                 </div>
                 
                 ${O !== '—' ? `
                 <div class="report-divider"></div>
                 <div class="report-text">
-                    <span class="report-emoji">💘</span> 你的年度cp是 <span class="report-highlight pink">${escapeHtml(O)}</span>，你参与了他们的故事 <span class="nowrap"><span class="report-number">${P}</span> 次</span>。现在，你还爱他们吗？
+                    <span class="report-emoji">💘</span> 你的年度cp是 <span class="report-highlight coral">${escapeHtml(O)}</span>，你参与了他们的故事 <span class="nowrap"><span class="report-number">${P}</span> 次</span>。现在，你还爱他们吗？
                 </div>
                 ` : ''}
                 
                 ${Y !== '—' ? `
                 <div class="report-divider"></div>
                 <div class="report-text">
-                    <span class="report-emoji">👩‍🏫</span> 今年你最爱的老师是 <span class="report-highlight green">${escapeHtml(Y)}</span>，你阅读了Ta的 <span class="nowrap"><span class="report-highlight">${Z}</span> 部</span>作品 <span class="nowrap"><span class="report-number">${AA}</span> 次</span>，你最爱的是Ta的《<span class="report-highlight pink">${escapeHtml(AB)}</span>》，反复观看了 <span class="nowrap"><span class="report-number">${AC}</span> 次</span>！
+                    <span class="report-emoji">👩‍🏫</span> 今年你最爱的老师是 <span class="report-highlight chestnut">${escapeHtml(Y)}</span>，你阅读了Ta的 <span class="nowrap"><span class="report-highlight">${Z}</span> 部</span>作品 <span class="nowrap"><span class="report-number">${AA}</span> 次</span>，你最爱的是Ta的《<span class="report-highlight coral">${escapeHtml(AB)}</span>》，反复观看了 <span class="nowrap"><span class="report-number">${AC}</span> 次</span>！
                 </div>
                 ` : ''}
                 
@@ -3524,64 +3663,17 @@
                 <div class="report-text report-closing" style="text-align: center; font-size: 17px;">
                     <span class="report-emoji">💪</span> 女人，就是要多看这些才有力气讨生活啊 <span class="report-emoji arm-emoji">💪</span>
                 </div>
-            </div>
-            <div class="report-footer" style="margin-top: auto;">
-                <div class="report-decoration">✦ ✦ ✦</div>
-                <div class="report-quote">到了八十岁，也要继续搞同人！</div>
-                <div class="report-blessing">愿你永远热爱，永远自由</div>
-                <div class="report-decoration-end">🌸</div>
             </div>
         `;
         
-        // Build Page 2 content (Reader if has creator, or empty)
-        const page2Content = hasCreatorData ? `
-            <div class="page-label">📖 阅读者报告</div>
-            <div class="report-section reader" style="flex: 1;">
-                <div class="report-text">
-                    <span class="report-emoji">📚</span> ${year}年，你一共阅读了 <span class="nowrap"><span class="report-number">${J.toLocaleString()}</span> 篇</span>作品，<span class="nowrap"><span class="report-number">${K.toLocaleString()}</span> 字</span>，相当于 <span class="nowrap"><span class="report-highlight blue">${L}</span> 本</span>《红楼梦》
-                </div>
-                
-                <div class="report-divider"></div>
-                
-                <div class="report-text">
-                    <span class="report-emoji">🚗</span> 你点击了 <span class="nowrap"><span class="report-number">${M.toLocaleString()}</span> 次</span><span style="font-weight:700; color:#000; font-size:1.1em;">"Yes, Continue"</span>！
-                </div>
-                
-                ${O !== '—' ? `
-                <div class="report-divider"></div>
-                <div class="report-text">
-                    <span class="report-emoji">💘</span> 你的年度cp是 <span class="report-highlight pink">${escapeHtml(O)}</span>，你参与了他们的故事 <span class="nowrap"><span class="report-number">${P}</span> 次</span>。现在，你还爱他们吗？
-                </div>
-                ` : ''}
-                
-                ${Y !== '—' ? `
-                <div class="report-divider"></div>
-                <div class="report-text">
-                    <span class="report-emoji">👩‍🏫</span> 今年你最爱的老师是 <span class="report-highlight green">${escapeHtml(Y)}</span>，你阅读了Ta的 <span class="nowrap"><span class="report-highlight">${Z}</span> 部</span>作品 <span class="nowrap"><span class="report-number">${AA}</span> 次</span>，你最爱的是Ta的《<span class="report-highlight pink">${escapeHtml(AB)}</span>》，反复观看了 <span class="nowrap"><span class="report-number">${AC}</span> 次</span>！
-                </div>
-                ` : ''}
-                
-                <div class="report-divider"></div>
-                
-                <div class="report-text report-closing" style="text-align: center; font-size: 17px;">
-                    <span class="report-emoji">💪</span> 女人，就是要多看这些才有力气讨生活啊 <span class="report-emoji arm-emoji">💪</span>
-                </div>
-            </div>
-            <div class="report-footer" style="margin-top: auto;">
-                <div class="report-decoration">✦ ✦ ✦</div>
-                <div class="report-quote">到了八十岁，也要继续搞同人！</div>
-                <div class="report-blessing">愿你永远热爱，永远自由</div>
-                <div class="report-decoration-end">🌸</div>
-            </div>
-        ` : '';
-        
         // Determine if we need 2 pages
-        const hasTwoPages = hasCreatorData;
+        const hasTwoPages = hasCreatorData && r.fics > 0;
         
         return `
             <div class="annual-report-view" data-year="annual-${year}">
                 <div class="annual-report-wrapper">
                     <div class="annual-report-container" tabindex="0">
+                        <span class="report-particles" aria-hidden="true" data-html2canvas-ignore="true"></span>
                         <!-- AO3 Branding -->
                         <div class="report-branding">
                             <img src="https://archiveofourown.org/images/ao3_logos/logo_42.png" alt="AO3" class="report-branding-logo">
@@ -3590,8 +3682,9 @@
                         <!-- Fixed Header -->
                         <div class="report-header">
                             <div class="report-year">${year}</div>
-                            <div class="report-subtitle">年 度 报 告</div>
+                            <div class="report-subtitle">${rule}${diamond}<span>年 度 报 告</span>${diamond}${rule}</div>
                             <div class="years-badge">
+                                <span aria-hidden="true" class="report-badge-ring"></span>
                                 <span class="report-emoji">✨</span>
                                 ${username ? `<strong>${username}</strong>，` : ''}这是你在AO3的第 <span class="report-number">${yearsOnAO3}</span> 年
                                 <span class="report-emoji">✨</span>
@@ -3600,17 +3693,23 @@
                         
                         <!-- Swipeable Carousel -->
                         <div class="report-carousel" data-pages="${hasTwoPages ? 2 : 1}">
-                        <div class="report-carousel-track">
-                            <div class="report-page" data-page="1">
-                                ${page1Content}
+                            <div class="report-carousel-track">
+                                <div class="report-page" data-page="1">
+                                    ${hasCreatorData ? creatorContent : readerContent}
+                                </div>
+                                ${hasTwoPages ? `
+                                <div class="report-page" data-page="2">
+                                    ${readerContent}
+                                </div>
+                                ` : ''}
                             </div>
-                            ${hasTwoPages ? `
-                            <div class="report-page" data-page="2">
-                                ${page2Content}
+                            <div class="report-footer">
+                                <div class="report-decoration">✦ ✦ ✦</div>
+                                <div class="report-quote">到了八十岁，也要继续搞同人！</div>
+                                <div class="report-blessing">愿你永远热爱，永远自由</div>
+                                <div class="report-decoration-end">🌸</div>
                             </div>
-                            ` : ''}
                         </div>
-                    </div>
                     
                     ${hasTwoPages ? `
                     <!-- Page Indicators -->
@@ -3631,10 +3730,11 @@
     /**
      * Initialize carousel swipe functionality
      */
-    function initCarouselSwipe() {
+    function initCarouselSwipe(shouldFocus = true) {
         const carousel = document.querySelector('.report-carousel');
         const container = document.querySelector('.annual-report-container');
-        if (!carousel) return;
+        if (!carousel || carousel.dataset.bound) return;
+        carousel.dataset.bound = 'true';
         
         const track = carousel.querySelector('.report-carousel-track');
         const dots = document.querySelectorAll('.page-dot');
@@ -3650,14 +3750,15 @@
         let isDragging = false;
         let isHorizontalSwipe = null; // null = not determined, true = horizontal, false = vertical
         
-        // Hide hint after 3 seconds
+        // Don't resize the visible report while saving. Swiping also dismisses the hint.
         if (hint) {
             setTimeout(() => {
-                hint.classList.add('hidden');
+                if (!hint.closest('[aria-busy="true"]')) hint.classList.add('hidden');
             }, 3000);
         }
         
         function goToPage(page) {
+            if (document.getElementById('export-journey').disabled) return;
             currentPage = Math.max(1, Math.min(page, pageCount));
             const offset = (currentPage - 1) * -100;
             track.style.webkitTransform = `translateX(${offset}%)`;
@@ -3770,7 +3871,7 @@
                 }
             });
             // Focus container for keyboard navigation
-            container.focus();
+            if (shouldFocus) container.focus();
         }
     }
 
@@ -3789,60 +3890,57 @@
         }
         
         const sortedYears = Object.keys(yearlyStats).sort((a, b) => b - a);
+        const wrapper = document.getElementById('journey-wrapper');
+        wrapper.classList.toggle('year-selected', sortedYears.length > 0 && !yearlyStats[CONFIG.REPORT_YEAR]);
         
         if (sortedYears.length === 0) {
+            exportBtn?.classList.remove('visible');
             document.getElementById('year-tabs').innerHTML = '';
             document.getElementById('year-content').innerHTML = `
-                <div class="empty-state" style="text-align:center;padding:40px;color:#666;">
+                <div class="empty-state" style="text-align:center;padding:40px;color:${THEME.muted};">
                     <div style="font-size:48px;margin-bottom:20px;">📭</div>
-                    <div style="font-size:18px;font-weight:600;margin-bottom:15px;color:#990000;">No Data Found</div>
+                    <div style="font-size:18px;font-weight:600;margin-bottom:15px;color:${THEME.accent};">暂无数据</div>
                     <div style="font-size:14px;line-height:1.6;max-width:400px;margin:0 auto;">
-                        <p>We couldn't find any reading history or published works.</p>
-                        <p style="margin-top:15px;"><strong>To enable history tracking:</strong></p>
-                        <p>Go to <strong>My Dashboard → Preferences → Misc</strong>, then click <strong>"Turn on History"</strong> to enable future tracking.</p>
+                        <p>还没有找到阅读记录或已发布的作品。</p>
+                        <p style="margin-top:15px;"><strong>如何开启阅读历史</strong></p>
+                        <p>在 AO3 的 <strong>My Dashboard → Preferences → Misc</strong> 中勾选 <strong>Turn on History</strong>，就能记录以后的阅读足迹。</p>
                     </div>
                 </div>
             `;
             return;
         }
         
-        const has2025 = yearlyStats['2025'] !== undefined;
+        const hasAnnualReport = yearlyStats[CONFIG.REPORT_YEAR] !== undefined;
         
         const bannerEl = document.getElementById('annual-report-banner');
-        if (has2025 && bannerEl) {
-            bannerEl.innerHTML = `<div class="annual-report-tab active" data-year="annual-2025">✨ 2025 年度报告</div>`;
+        if (hasAnnualReport && bannerEl) {
+            bannerEl.innerHTML = `<div class="annual-report-tab active" data-year="annual-${CONFIG.REPORT_YEAR}">✨ ${CONFIG.REPORT_YEAR} 年度报告</div>`;
         } else if (bannerEl) {
             bannerEl.innerHTML = '';
         }
         
-        // Render year tabs (all years including 2025)
+        // Render year tabs (all available years)
         const tabsHtml = sortedYears.map((year, i) => 
-            `<div class="year-tab ${!has2025 && i === 0 ? 'active' : ''}" data-year="${year}">${year}</div>`
+            `<div class="year-tab ${!hasAnnualReport && i === 0 ? 'active' : ''}" data-year="${year}">${year} 年</div>`
         ).join('');
         document.getElementById('year-tabs').innerHTML = tabsHtml;
         
         const username = getLoggedInUsername() || '';
         
         let contentHtml = '';
-        if (has2025) {
-            contentHtml += renderConfirmationUI(2025);
-            contentHtml += renderAnnualReport(2025, username);
+        if (hasAnnualReport) {
+            contentHtml += renderConfirmationUI(CONFIG.REPORT_YEAR);
+            contentHtml += renderAnnualReport(CONFIG.REPORT_YEAR, username);
         }
         
         contentHtml += sortedYears.map((year, i) => {
             const stats = yearlyStats[year];
             const c = stats.creator;
             const r = stats.reader;
-            const isActive = !has2025 && i === 0;
+            const isActive = !hasAnnualReport && i === 0;
             
-            const topWorksMap = new Map();
-            c.topWorks.forEach(w => {
-                if (!topWorksMap.has(w.title) || topWorksMap.get(w.title).score < w.score) {
-                    topWorksMap.set(w.title, w);
-                }
-            });
-            const topWorks = Array.from(topWorksMap.values())
-                .sort((a, b) => b.score - a.score)
+            const topWorks = [...c.topWorks]
+                .sort((a, b) => b.kudos - a.kudos)
                 .slice(0, 3);
             
             const topCommenters = Object.entries(c.commenters)
@@ -3853,48 +3951,48 @@
                 .sort((a, b) => b[1] - a[1])
                 .slice(0, 3);
             
-            const topRevisited = Object.entries(r.workVisits)
-                .sort((a, b) => b[1].visits - a[1].visits)
+            const topRevisited = Object.values(r.workVisits)
+                .sort((a, b) => b.visits - a.visits)
                 .slice(0, 5);
             
-            const hasCreatorData = c.works > 0;
+            const hasCreatorData = c.works > 0 || c.comments > 0;
             const hasReaderData = r.fics > 0;
             
             return `
-                <div class="year-view ${isActive ? 'active' : ''}" data-year="${year}">
+                <div lang="zh-CN" class="year-view ${isActive ? 'active' : ''}" data-year="${year}">
                     ${hasCreatorData ? `
                     <div class="section-card creator">
-                        <h3 class="section-title">✍️ ${username ? username + "'s " : ''}Journey as Creator in ${year}</h3>
+                        ${yearHeading(`✍️ ${year} 年创作报告`, username)}
                         
                         <div class="stats-grid">
                             <div class="stat-box">
-                                <div class="stat-label">Works Active</div>
-                                <div class="stat-value">${c.works}</div>
+                                <div class="stat-label">创作或更新</div>
+                                ${yearNumber(c.works)}
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">Words Written</div>
-                                <div class="stat-value">${c.words.toLocaleString()}</div>
+                                <div class="stat-label">创作字数</div>
+                                ${yearNumber(c.words)}
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">Kudos Received</div>
-                                <div class="stat-value">${c.kudos.toLocaleString()}</div>
+                                <div class="stat-label">收到的赞</div>
+                                ${yearNumber(c.kudos)}
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">Comments</div>
-                                <div class="stat-value">${c.comments.toLocaleString()}</div>
+                                <div class="stat-label">收件箱评论</div>
+                                ${yearNumber(c.comments)}
                             </div>
                         </div>
                         
-                        <div class="subsection-label">🏆 Popular Works</div>
+                        <div class="subsection-label">${yearIcon('trophy', '#990000')}人气作品（累计）</div>
                         ${topWorks.length > 0 ? topWorks.map(w => `
                             <div class="list-item">
                                 <a href="${w.url}" class="work-link list-item-title" target="_blank">${escapeHtml(w.title)}</a>
-                                <span class="list-item-value">❤️${w.kudos} 💬${w.comments}</span>
+                                <span class="list-item-value">${yearIcon('kudos', '#a92136', '赞')}${w.kudos.toLocaleString()}${yearIcon('comments', '#a92136', '评论')}${w.comments.toLocaleString()}</span>
                             </div>
-                        `).join('') : '<div class="empty-state">No works yet</div>'}
+                        `).join('') : '<div class="empty-state">暂无作品</div>'}
                         
                         ${topCommenters.length > 0 || topKudosGivers.length > 0 ? `
-                        <div class="subsection-label">💕 Loyal Readers</div>
+                        <div class="subsection-label">${yearIcon('readers', '#990000')}常来互动的读者</div>
                         ${(() => {
                             const allSupporters = new Map();
                             topCommenters.forEach(([name, count]) => {
@@ -3913,68 +4011,68 @@
                             return sorted.map(([name, stats]) => `
                                 <div class="list-item">
                                     <span class="list-item-title">${escapeHtml(name)}</span>
-                                    <span class="list-item-value">💬${stats.comments} | ❤️${stats.kudos}</span>
+                                    <span class="list-item-value">${yearIcon('comments', '#a92136', '评论')}${stats.comments.toLocaleString()}${yearIcon('kudos', '#a92136', '赞')}${stats.kudos.toLocaleString()}</span>
                                 </div>
                             `).join('');
                         })()}
                         ` : ''}
                         
-                        <div class="subsection-label">🎭 Top Fandoms</div>
-                        ${renderTopItems(c.fandoms, 3, v => formatWords(v) + ' words')}
+                        <div class="subsection-label">${yearIcon('circles', '#990000')}写得最多的圈子</div>
+                        ${renderTopItems(c.fandoms, 3, v => v.toLocaleString() + ' 字')}
                         
-                        <div class="subsection-label">💑 Top Relationships</div>
-                        ${renderTopItems(c.relationships, 3, v => formatWords(v) + ' words')}
+                        <div class="subsection-label">${yearIcon('heart', '#990000')}写得最多的 CP</div>
+                        ${renderTopItems(c.relationships, 3, v => v.toLocaleString() + ' 字')}
                         
-                        <div class="subsection-label">🏷️ Top Tags</div>
-                        ${renderTopItems(c.tags, 5)}
+                        <div class="subsection-label">${yearIcon('tag', '#990000')}常用标签</div>
+                        <div class="year-tags">${renderTopItems(c.tags, 5, v => v.toLocaleString() + ' 篇')}</div>
                     </div>
                     ` : ''}
                     
                     ${hasReaderData ? `
                     <div class="section-card reader">
-                        <h3 class="section-title">📖 ${username ? username + "'s " : ''}Journey as Reader in ${year}</h3>
+                        ${yearHeading(`📖 ${year} 年阅读报告`, username)}
                         
                         <div class="stats-grid">
                             <div class="stat-box">
-                                <div class="stat-label">Fics Read</div>
-                                <div class="stat-value">${r.fics.toLocaleString()}</div>
+                                <div class="stat-label">阅读篇数</div>
+                                ${yearNumber(r.fics)}
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">Words Read</div>
-                                <div class="stat-value">${r.words.toLocaleString()}</div>
+                                <div class="stat-label">阅读字数</div>
+                                ${yearNumber(r.words)}
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">"Yes, Continue" Clicks</div>
-                                <div class="stat-value">${r.matureClicks.toLocaleString()}</div>
+                                <div class="stat-label">Yes, Continue 次数</div>
+                                ${yearNumber(r.matureClicks)}
                             </div>
                             <div class="stat-box">
-                                <div class="stat-label">Total Visits</div>
-                                <div class="stat-value">${Object.values(r.workVisits).reduce((sum, w) => sum + w.visits, 0).toLocaleString()}</div>
+                                <div class="stat-label">访问次数</div>
+                                ${yearNumber(Object.values(r.workVisits).reduce((sum, w) => sum + w.visits, 0))}
                             </div>
                         </div>
                         
-                        <div class="subsection-label">🎭 Top Fandoms</div>
-                        ${renderTopItems(r.fandoms, 3)}
+                        <div class="subsection-label">${yearIcon('circles', '#15796e')}读得最多的圈子</div>
+                        ${renderTopItems(r.fandoms, 3, v => v.toLocaleString() + ' 篇')}
                         
-                        <div class="subsection-label">💑 Top Relationships</div>
-                        ${renderTopItems(r.relationships, 3)}
+                        <div class="subsection-label">${yearIcon('heart', '#15796e')}读得最多的 CP</div>
+                        ${renderTopItems(r.relationships, 3, v => v.toLocaleString() + ' 篇')}
                         
-                        <div class="subsection-label">👀 Most Revisited Works</div>
-                        ${topRevisited.length > 0 ? topRevisited.map(([title, data]) => `
+                        <div class="subsection-label">${yearIcon('book', '#15796e')}反复翻开的故事</div>
+                        ${topRevisited.length > 0 ? topRevisited.map(data => `
                             <div class="list-item">
-                                <a href="${data.url}" class="work-link list-item-title" target="_blank">${escapeHtml(title)}</a>
-                                <span class="list-item-value">${data.visits} visits</span>
+                                <a href="${data.url}" class="work-link list-item-title" target="_blank">${escapeHtml(data.title)}</a>
+                                <span class="list-item-value">${data.visits.toLocaleString()} 次</span>
                             </div>
-                        `).join('') : '<div class="empty-state">No works visited</div>'}
+                        `).join('') : '<div class="empty-state">暂无阅读记录</div>'}
                         
-                        <div class="subsection-label">🏷️ Top Tropes</div>
-                        ${renderTopItems(r.tags, 5)}
+                        <div class="subsection-label">${yearIcon('tag', '#15796e')}偏爱的梗</div>
+                        <div class="year-tags">${renderTopItems(r.tags, 5, v => v.toLocaleString() + ' 篇')}</div>
                     </div>
                     ` : ''}
                     
                     ${!hasCreatorData && !hasReaderData ? `
                     <div class="section-card">
-                        <div class="empty-state" style="text-align:center;padding:20px;">No activity recorded for ${year}</div>
+                        <div class="empty-state" style="text-align:center;padding:20px;">${year} 年暂无创作或阅读记录</div>
                     </div>
                     ` : ''}
                 </div>
@@ -4000,6 +4098,7 @@
                 tab.classList.add('active');
                 
                 const targetYear = tab.dataset.year;
+                wrapper.classList.toggle('year-selected', !targetYear.startsWith('annual-'));
                 
                 if (targetYear.startsWith('annual-')) {
                     // Hide year tabs when viewing annual report
@@ -4028,7 +4127,7 @@
                         // Re-initialize carousel
                         setTimeout(() => initCarouselSwipe(), 100);
                     } else {
-                        const confirmView = document.querySelector(`.report-confirm-view[data-year="confirm-2025"]`);
+                        const confirmView = document.querySelector(`.report-confirm-view[data-year="confirm-${CONFIG.REPORT_YEAR}"]`);
                         if (confirmView) {
                             confirmView.classList.add('active');
                             confirmView.style.display = 'block';
@@ -4073,14 +4172,14 @@
         const yesBtn = document.getElementById('confirm-yes-btn');
         const noBtn = document.getElementById('confirm-no-btn');
         
-        if (has2025 && header) {
+        if (hasAnnualReport && header) {
             header.classList.add('hidden');
             // Also hide year tabs when starting on annual report
             journeyWrapper?.classList.add('annual-report-active');
         }
         
         if (yesBtn) {
-            yesBtn.addEventListener('click', () => {
+            yesBtn.addEventListener('click', event => {
                 // Mark as confirmed so it won't show again
                 hasConfirmedAnnualReport = true;
                 
@@ -4105,7 +4204,7 @@
                 journeyWrapper?.classList.add('annual-report-active');
                 
                 // Initialize carousel swipe
-                initCarouselSwipe();
+                initCarouselSwipe(event.isTrusted);
             });
         }
         
@@ -4116,22 +4215,213 @@
                 if (overlay) {
                     overlay.style.display = 'none';
                 }
-                
-                // Reset UI state completely but preserve yearlyStats data
-                const confirmView = document.querySelector('.report-confirm-view');
-                if (confirmView) {
-                    confirmView.classList.remove('active');
-                    confirmView.style.display = 'none';
-                }
-                
-                // Reset header and wrapper visibility
-                header?.classList.remove('hidden');
-                journeyWrapper?.classList.remove('annual-report-active');
-                
-                // Data is preserved in yearlyStats and cache - user can reopen anytime
-                debugLog('User clicked "No, Go Back" - overlay closed, data preserved');
             });
         }
+    }
+
+    // Work only in the export clone. Both PNGs must reserve the same footer position.
+    function fitAnnualExport(doc) {
+        const root = doc.querySelector('.annual-report-container');
+        const active = root?.querySelector('.report-page.export-active');
+        if (!active) return;
+
+        const { width, height } = EXPORT_CONFIG.annualReport;
+        const set = (el, key, value) => el.style.setProperty(key, value, 'important');
+        root.style.cssText += `
+            width: ${width}px !important; min-width: ${width}px !important;
+            max-width: ${width}px !important; height: auto !important;
+            min-height: ${height}px !important; flex: none !important;
+            padding: 32px 12px 22px !important; justify-content: space-between !important;
+        `;
+        const header = root.querySelector('.report-header');
+        const footer = root.querySelector('.report-footer');
+        const carousel = root.querySelector('.report-carousel');
+        set(header, 'margin', '0');
+        set(header.querySelector('.years-badge'), 'margin-bottom', '0');
+        root.appendChild(footer);
+        for (const el of [carousel, footer]) {
+            set(el, 'margin', '0');
+            set(el, 'width', '100%');
+            set(el, 'box-sizing', 'border-box');
+            set(el, 'flex', 'none');
+        }
+
+        function measure(page, startSize) {
+            const card = page.querySelector('.report-section');
+            set(page, 'display', 'flex');
+            set(page, 'flex-direction', 'column');
+            for (const el of [page, card]) {
+                set(el, 'width', '100%');
+                set(el, 'box-sizing', 'border-box');
+                set(el, 'flex', 'none');
+            }
+            set(page, 'padding', '0 10px');
+            set(page.querySelector('.page-label'), 'margin', '12px 0 10px');
+            set(card, 'margin', '0 0 12px');
+            set(card, 'padding', '14px 16px');
+            const rows = card.querySelectorAll('.report-text');
+            const dividers = card.querySelectorAll('.report-divider');
+            for (const row of rows) {
+                set(row, 'word-break', 'normal');
+                set(row, 'overflow-wrap', 'anywhere');
+                set(row, 'box-sizing', 'border-box');
+                if (row === card.lastElementChild) {
+                    set(row, 'text-align', 'center');
+                }
+            }
+
+            for (let size = startSize; size >= 15; size -= 0.5) {
+                const gap = size - 11;
+                for (const row of rows) {
+                    set(row, 'font-size', size + 'px');
+                    set(row, 'line-height', size >= 17.5 ? '1.55' : '1.45');
+                    set(row, 'margin-bottom', row === card.lastElementChild ? '0' : gap + 'px');
+                }
+                for (const line of dividers) set(line, 'margin', gap + 'px 0');
+                const required = Math.ceil(root.getBoundingClientRect().height);
+                if (required <= height || size === 15) return required;
+            }
+        }
+
+        // Only an unusually long card needs extra height. Measure the other
+        // page once at the minimum font size, then fit the selected page as usual.
+        let sharedHeight = height;
+        set(active, 'display', 'none');
+        for (const other of carousel.querySelectorAll('.report-page:not(.export-active)')) {
+            sharedHeight = Math.max(sharedHeight, measure(other, 15));
+            set(other, 'display', 'none');
+        }
+        sharedHeight = Math.max(sharedHeight, measure(active, 19));
+        set(root, 'min-height', sharedHeight + 'px');
+    }
+
+    // Let html2canvas derive the height from the final layout in its iframe.
+    function prepareYearExport(clonedDoc, view, width) {
+        clonedDoc.body.textContent = '';
+        clonedDoc.body.appendChild(view);
+        view.classList.add('year-export');
+        view.style.width = width + 'px';
+        view.style.fontFamily = "'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif";
+        view.style.color = THEME.ink;
+    }
+
+    // Snapshot the selection before loading fonts or html2canvas. A reader-only
+    // report also uses page 1, so the dot number alone cannot identify the card.
+    function beginExport(button) {
+        if (button.disabled) return null;
+        const wrapper = document.getElementById('journey-wrapper');
+        const view = wrapper.querySelector('.annual-report-view.active, .year-view.active');
+        if (!view) {
+            alert('请先打开需要导出的报告。');
+            return null;
+        }
+        const annual = view.classList.contains('annual-report-view');
+        const element = annual ? view.querySelector('.annual-report-container') : view;
+        const year = view.dataset.year.replace(/^annual-/, '');
+        const page = view.querySelector('.page-dot.active')?.dataset.page || '1';
+        const card = annual && view.querySelector(`.report-page[data-page="${page}"] .report-section`);
+        if (!element || (annual && !card)) {
+            alert('请先打开需要导出的报告。');
+            return null;
+        }
+        const kind = annual ? (card.classList.contains('creator') ? 'Creator' : 'Reader') : 'Summary';
+
+        // Capture events for browsers without inert, including older Safari.
+        const events = ['click', 'touchstart', 'touchmove', 'touchend', 'mousedown', 'keydown'];
+        const block = event => {
+            event.stopPropagation();
+            if (event.cancelable) event.preventDefault();
+        };
+        for (const event of events) wrapper.addEventListener(event, block, { capture: true, passive: false });
+        wrapper.setAttribute('aria-busy', 'true');
+        wrapper.setAttribute('inert', '');
+        button.disabled = true;
+        return {
+            element, year, page, type: annual ? 'annual-report' : 'year-view',
+            basename: `AO3-Journey-${year}-${kind}`,
+            finish() {
+                for (const event of events) wrapper.removeEventListener(event, block, true);
+                wrapper.removeAttribute('inert');
+                wrapper.removeAttribute('aria-busy');
+                button.disabled = false;
+            }
+        };
+    }
+
+    async function downloadCanvas(canvas, filename) {
+        const mime = EXPORT_CONFIG.format === 'jpeg' ? 'image/jpeg' : 'image/png';
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, mime, EXPORT_CONFIG.quality));
+        if (!blob) throw new Error('Failed to create image blob');
+        const link = document.createElement('a');
+        const url = URL.createObjectURL(blob);
+        try {
+            link.download = filename;
+            link.href = url;
+            document.body.appendChild(link);
+            link.click();
+        } finally {
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+    }
+
+    // Keep the PNG in this page if rendering outlasts Safari's user activation.
+    async function shareOrPreview(canvas, target, overlay) {
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+        if (!blob) throw new Error('无法生成 PNG 图片');
+        const file = new File([blob], `${target.basename}.png`, { type: 'image/png' });
+        const data = { files: [file], title: `AO3 Journey ${target.year}`, text: '我的AO3年度报告' };
+        let shareable = false;
+        try {
+            shareable = typeof navigator.share === 'function' &&
+                (!navigator.canShare || navigator.canShare({ files: [file] }));
+            if (shareable) {
+                await navigator.share(data);
+                return;
+            }
+        } catch (err) {
+            debugLog('Showing export preview:', err);
+        }
+
+        const preview = document.createElement('dialog');
+        preview.id = 'journey-preview';
+        preview.setAttribute('aria-label', '年度报告图片预览');
+        preview.innerHTML = `
+            <div role="status">长按图片可保存到相册</div>
+            <div>
+                <button type="button" class="preview-share">重新分享</button>
+                <button type="button" class="preview-close">关闭预览</button>
+            </div>
+            <div class="preview-scroll"><img alt="AO3 年度报告"></div>`;
+        const url = URL.createObjectURL(blob);
+        preview.querySelector('img').src = url;
+        const close = preview.querySelector('.preview-close');
+        const retry = preview.querySelector('.preview-share');
+        const dismiss = () => {
+            preview.remove();
+            URL.revokeObjectURL(url);
+            document.getElementById('export-journey')?.focus({ preventScroll: true });
+        };
+        close.addEventListener('click', dismiss);
+        preview.addEventListener('cancel', event => {
+            event.preventDefault();
+            dismiss();
+        });
+        if (!shareable) retry.remove();
+        else retry.addEventListener('click', async () => {
+            retry.disabled = true;
+            try {
+                await navigator.share(data);
+                dismiss();
+            } catch (err) {
+                preview.querySelector('[role="status"]').textContent = '未完成分享，仍可长按图片保存';
+                retry.disabled = false;
+            }
+        });
+        overlay.appendChild(preview);
+        if (typeof preview.showModal === 'function') preview.showModal();
+        else preview.setAttribute('open', ''); // Safari before 15.4
+        close.focus();
     }
 
     // ==================== UI CREATION ====================
@@ -4153,13 +4443,14 @@
                 <div id="journey-header">
                     <div id="journey-title-container">
                         <img src="https://archiveofourown.org/images/ao3_logos/logo_42.png" alt="AO3" id="ao3-header-logo">
-                        <h2 id="journey-title">AO3 Journey</h2>
+                        <h2 id="journey-title">AO3足迹</h2>
                     </div>
                     <div id="journey-header-buttons">
-                        <button id="refresh-journey">🔄 Refresh</button>
-                        <button id="export-journey">📷 Export</button>
-                        <button id="close-journey">✕ Close</button>
+                        <button id="refresh-journey" title="增量更新，保留往年阅读记录">🔄 刷新</button>
+                        <button id="export-journey">📷 导出</button>
+                        <button id="close-journey">✕ 关闭</button>
                     </div>
+                    <div><span id="journey-sync" role="status"></span><span id="journey-sync-step"></span> <button type="button" id="journey-recheck" hidden>完整核对</button></div>
                     <div id="annual-report-banner"></div>
                     <div id="year-tabs"></div>
                 </div>
@@ -4167,7 +4458,7 @@
                 <div id="journey-content">
                     <div id="progress-view">
                         <div id="progress-title">正在创建你的AO3年度报告<span class="dots"></span></div>
-                        <div id="progress-status">Initializing...</div>
+                        <div id="progress-status">正在准备…</div>
                         <div id="progress-bar-container">
                             <div id="progress-bar"></div>
                         </div>
@@ -4181,6 +4472,21 @@
             </div>
         `;
         document.body.appendChild(overlay);
+        // Before Safari 15.4, vh includes space behind the browser bars.
+        if (!window.CSS || !CSS.supports('height', '100dvh')) {
+            const viewport = window.visualViewport;
+            const syncHeight = () => {
+                // Let pinch zoom magnify the existing layout without reflowing it.
+                if (viewport && viewport.scale > 1) return;
+                const height = viewport?.height || window.innerHeight;
+                if (height > 0) overlay.style.setProperty('--journey-height', height + 'px');
+            };
+            syncHeight();
+            window.addEventListener('resize', syncHeight);
+            window.addEventListener('pageshow', syncHeight);
+            viewport?.addEventListener('resize', syncHeight);
+        }
+
         
         // Handle fab click/touch
         let fabClicked = false;
@@ -4195,77 +4501,7 @@
             debugLog('FAB clicked, showing overlay...');
             overlay.style.display = 'flex';
             
-            // Step 1: Check if data is available
-            const hasData = Object.keys(yearlyStats).length > 0 && yearlyStats['2025'];
-            
-            if (!isScanning && !hasData) {
-                // Step 3: No data - start scanning
-                debugLog('Starting new scan...');
-                const progressView = document.getElementById('progress-view');
-                const resultsView = document.getElementById('results-view');
-                
-                if (progressView) progressView.style.display = 'flex';
-                if (resultsView) resultsView.style.display = 'none';
-                
-                // Hide refresh and export buttons during loading
-                document.getElementById('export-journey')?.classList.remove('visible');
-                document.getElementById('refresh-journey')?.classList.remove('visible');
-                
-                updateProgress('正在启动...', 'Starting...', 0);
-                
-                // Use setTimeout to ensure UI updates before async work
-                setTimeout(() => {
-                    startFullScan().catch(err => {
-                        debugLog('❌ startFullScan error:', err);
-                        updateProgress('扫描出错', err.message);
-                    });
-                }, 100);
-            } else if (hasData) {
-                // Step 2: Data available - check confirmation status
-                const header = document.getElementById('journey-header');
-                const journeyWrapper = document.getElementById('journey-wrapper');
-                
-                // Hide all views first (clean slate)
-                document.querySelectorAll('.year-view').forEach(v => {
-                    v.classList.remove('active');
-                    v.style.display = 'none';
-                });
-                document.querySelectorAll('.annual-report-view').forEach(v => {
-                    v.classList.remove('active');
-                    v.style.display = 'none';
-                });
-                const confirmView = document.querySelector('.report-confirm-view');
-                if (confirmView) {
-                    confirmView.classList.remove('active');
-                    confirmView.style.display = 'none';
-                }
-                
-                if (hasConfirmedAnnualReport) {
-                    // Step 2a: Already confirmed - show annual report directly
-                    debugLog('User already confirmed, showing annual report...');
-                    header?.classList.remove('hidden');
-                    journeyWrapper?.classList.add('annual-report-active');
-                    const annualReportView = document.querySelector('.annual-report-view');
-                    if (annualReportView) {
-                        annualReportView.classList.add('active');
-                        annualReportView.style.display = 'block';
-                    }
-                    document.querySelectorAll('.year-tab').forEach(t => t.classList.remove('active'));
-                    document.querySelector('.annual-report-tab')?.classList.add('active');
-                    initCarouselSwipe();
-                } else {
-                    // Step 2b: Not confirmed - show confirmation page
-                    debugLog('Showing confirmation page (user has not confirmed yet)...');
-                    header?.classList.add('hidden');
-                    journeyWrapper?.classList.add('annual-report-active');
-                    if (confirmView) {
-                        confirmView.classList.add('active');
-                        confirmView.style.display = 'block';
-                    }
-                    document.querySelectorAll('.year-tab').forEach(t => t.classList.remove('active'));
-                    document.querySelector('.annual-report-tab')?.classList.add('active');
-                }
-            }
+            startScan();
         };
         fab.addEventListener('click', handleFabClick);
         fab.addEventListener('touchend', handleFabClick);
@@ -4281,55 +4517,21 @@
         closeBtn.addEventListener('click', handleClose);
         closeBtn.addEventListener('touchend', handleClose);
         
-        // Handle refresh button click
-        const refreshBtn = document.getElementById('refresh-journey');
-        const handleRefresh = async (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            
-            if (isScanning) return;
-            
-            const confirmRefresh = confirm(
-                '🔄 重新扫描所有数据？\nRescan all data?\n\n' +
-                '这将清除缓存并重新扫描所有历史记录。\n' +
-                'This will clear the cache and rescan all history.'
-            );
-            
-            if (confirmRefresh) {
-                debugLog('🔄 User requested full refresh');
-                clearCache();
-                
-                // Reset UI to progress view
-                const progressView = document.getElementById('progress-view');
-                const resultsView = document.getElementById('results-view');
-                
-                if (progressView) progressView.style.display = 'flex';
-                if (resultsView) resultsView.style.display = 'none';
-                
-                // Hide the refresh button during scan
-                refreshBtn.classList.remove('visible');
-                
-                // Start fresh scan
-                await startScan(true);
-            }
-        };
-        refreshBtn.addEventListener('click', handleRefresh);
-        refreshBtn.addEventListener('touchend', handleRefresh);
-        
+        // Refresh uses the same incremental scan as reopening Journey.
+        document.getElementById('refresh-journey').addEventListener('click', () => startScan());
+        document.getElementById('journey-recheck').addEventListener('click', () => {
+            if (!isScanning && confirm('逐页核对所有数据？可能需要几分钟，往年阅读次数会保留。')) startScan(true);
+        });
+
         // Handle export button click
         const exportBtn = document.getElementById('export-journey');
-        let exportInProgress = false;
         
         const handleExport = async (e) => {
             e.preventDefault();
             e.stopPropagation();
             
-            if (exportInProgress) return;
-            exportInProgress = true;
-            
-            exportBtn.disabled = true;
-            exportBtn.textContent = '⏳ 导出中...';
-            
+            const target = beginExport(exportBtn);
+            if (!target) return;
             try {
                 // Load html2canvas if not already loaded
                 if (!window.html2canvas) {
@@ -4343,219 +4545,67 @@
                     });
                 }
                 
-                // Check if on confirmation page
-                const confirmView = document.querySelector('.report-confirm-view.active');
-                if (confirmView) {
-                    alert('请先点击 "Yes, Continue" 进入报告页面后再导出\nPlease click "Yes, Continue" first');
-                    return;
-                }
-                
-                // Scroll overlay to top first
-                const overlay = document.getElementById('journey-overlay');
-                if (overlay) overlay.scrollTop = 0;
-                
-                // Enable export mode on the wrapper
-                const wrapper = document.getElementById('journey-wrapper');
-                wrapper?.classList.add('export-mode');
-                
-                // Wait for CSS to apply and layout to stabilize
-                await new Promise(resolve => setTimeout(resolve, 300));
-                
                 // Ensure fonts are loaded before capturing
                 if (document.fonts && document.fonts.ready) {
                     await document.fonts.ready;
                 }
                 
-                // Find the active content to capture
-                let targetEl = null;
-                let captureType = 'unknown';
-                
-                // Method 1: Check for annual report - capture the container directly
-                const annualReportView = document.querySelector('.annual-report-view.active');
-                if (annualReportView) {
-                    // For annual reports, capture the container for clean export
-                    const container = document.querySelector('.annual-report-container');
-                    if (container && container.offsetWidth > 0 && container.offsetHeight > 0) {
-                        targetEl = container;
-                        captureType = 'annual-report';
-                        debugLog('Found annual report container:', container.offsetWidth, 'x', container.offsetHeight);
-                    } else if (annualReportView.offsetWidth > 0 && annualReportView.offsetHeight > 0) {
-                        // Fallback to view if container not found
-                        targetEl = annualReportView;
-                        captureType = 'annual-report';
-                        debugLog('Found annual report view (fallback):', annualReportView.offsetWidth, 'x', annualReportView.offsetHeight);
-                    }
-                }
-                
-                // Method 2: Check for active year view - capture just the active year view
-                if (!targetEl) {
-                    const yearView = document.querySelector('.year-view.active');
-                    if (yearView && yearView.offsetWidth > 0 && yearView.offsetHeight > 0) {
-                        targetEl = yearView;
-                        captureType = 'year-view';
-                        debugLog('Found year view:', targetEl.offsetWidth, 'x', targetEl.offsetHeight);
-                    }
-                }
-                
-                // Method 3: Try results view
-                if (!targetEl) {
-                    const resultsView = document.getElementById('results-view');
-                    if (resultsView && resultsView.offsetWidth > 0 && resultsView.offsetHeight > 0) {
-                        targetEl = resultsView;
-                        captureType = 'results-view';
-                        debugLog('Found results view:', resultsView.offsetWidth, 'x', resultsView.offsetHeight);
-                    }
-                }
-                
-                // Method 4: Fallback to wrapper
-                if (!targetEl) {
-                    const wrapper = document.getElementById('journey-wrapper');
-                    if (wrapper && wrapper.offsetWidth > 0 && wrapper.offsetHeight > 0) {
-                        targetEl = wrapper;
-                        captureType = 'wrapper';
-                        debugLog('Found wrapper:', wrapper.offsetWidth, 'x', wrapper.offsetHeight);
-                    }
-                }
-                
-                if (!targetEl) {
-                    alert('没有可导出的内容\nNo content to export');
-                    return;
-                }
-                
-                // Force element to be visible and get accurate dimensions
-                targetEl.style.display = 'block';
-                targetEl.style.visibility = 'visible';
-                
-                // Wait a bit more after ensuring visibility
-                await new Promise(resolve => setTimeout(resolve, 200));
-                
-                // Get dimensions - use FIXED dimensions from config for consistency
+                const { element: targetEl, type: captureType, page: currentPageNum } = target;
                 let width, height;
                 const isAnnualReport = captureType === 'annual-report';
-                
-                // Determine current active page for annual report
-                const activeDot = document.querySelector('.page-dot.active');
-                const currentPageNum = activeDot ? activeDot.dataset.page : '1';
-                
                 if (isAnnualReport) {
-                    // Use FIXED dimensions from config: 1242px × 1660px (at 2x scale)
+                    // Standard size at 2x. The clone can grow for long titles.
                     width = EXPORT_CONFIG.annualReport.width;   // 621px → 1242px output
                     height = EXPORT_CONFIG.annualReport.height; // 830px → 1660px output
                     debugLog('Annual report FIXED dimensions:', width, 'x', height, '(output:', width*2, 'x', height*2, ')');
                 } else {
-                    // Year view - fixed width 1080px (540 × 2), dynamic height based on content
-                    width = EXPORT_CONFIG.yearView.width;  // 540px → 1080px output
-                    
-                    // Temporarily set overflow to visible to get true content height
-                    const originalOverflow = targetEl.style.overflow;
-                    const originalHeight = targetEl.style.height;
-                    const originalMaxHeight = targetEl.style.maxHeight;
-                    targetEl.style.overflow = 'visible';
-                    targetEl.style.height = 'auto';
-                    targetEl.style.maxHeight = 'none';
-                    
-                    // Force layout recalculation
-                    await new Promise(r => setTimeout(r, 100));
-                    
-                    // Calculate height from actual content - sum all child heights
-                    let totalChildHeight = 30; // Start with padding
-                    targetEl.querySelectorAll('.section-card').forEach(card => {
-                        // Get full height including margins
-                        const cardStyle = window.getComputedStyle(card);
-                        const marginTop = parseInt(cardStyle.marginTop) || 0;
-                        const marginBottom = parseInt(cardStyle.marginBottom) || 0;
-                        totalChildHeight += card.scrollHeight + marginTop + marginBottom;
-                    });
-                    
-                    // Also check all subsections and list items
-                    targetEl.querySelectorAll('.subsection-label, .list-item').forEach(el => {
-                        // These are already counted in section-card, but let's verify
-                    });
-                    
-                    const rect = targetEl.getBoundingClientRect();
-                    const contentHeight = Math.max(
-                        rect.height,
-                        targetEl.offsetHeight,
-                        targetEl.scrollHeight,
-                        totalChildHeight
-                    );
-                    
-                    // Restore original styles
-                    targetEl.style.overflow = originalOverflow;
-                    targetEl.style.height = originalHeight;
-                    targetEl.style.maxHeight = originalMaxHeight;
-                    
-                    // Add extra padding to ensure all content (including Top Tropes) is captured
-                    height = Math.max(contentHeight + 200, 1000); // Add 200px padding, min 1000px
-                    debugLog('Year view dimensions:', width, 'x', height, 'totalChildHeight:', totalChildHeight, '(output:', width*3, 'x', height*3, ')');
+                    width = EXPORT_CONFIG.yearView.width;
                 }
-                
+
                 debugLog('Export target:', captureType, '- Dimensions:', width, 'x', height);
                 
-                if (width < 50 || height < 50) {
+                if (width < 50 || (isAnnualReport && height < 50)) {
                     alert('内容区域太小，无法导出\nContent area too small');
                     return;
                 }
                 
-                // Capture with proper background (pink for annual report, white for others)
-                const bgColor = captureType === 'annual-report' ? '#fff5f5' : '#ffffff';
+                // Capture with proper background (cream for annual report, ivory for others)
+                const bgColor = captureType === 'annual-report' ? THEME.cream : THEME.paper;
                 const exportScale = isAnnualReport ? EXPORT_CONFIG.scale : (EXPORT_CONFIG.yearView.scale || 3);
                 const canvas = await window.html2canvas(targetEl, {
                     backgroundColor: bgColor,
                     scale: exportScale, // Higher scale for sharper year view export
                     width: width,
-                    height: height,
-                    useCORS: true,
+                        useCORS: true,
                     allowTaint: true,
                     logging: CONFIG.DEBUG_MODE,
                     imageTimeout: 15000,
-                    ignoreElements: (element) => {
-                        // Ignore elements that might cause pattern errors
-                        const tagName = element.tagName?.toLowerCase();
-                        if (tagName === 'style' || tagName === 'script') return false;
-                        
-                        // Check for problematic computed styles
-                        try {
-                            const style = window.getComputedStyle(element, '::before');
-                            const bgImage = style.backgroundImage;
-                            if (bgImage && bgImage.includes('radial-gradient')) {
-                                return true; // Ignore this element
-                            }
-                        } catch (e) {}
-                        
-                        return false;
-                    },
-                    onclone: (clonedDoc) => {
-                        // Add export-mode class to cloned wrapper
-                        const clonedWrapper = clonedDoc.getElementById('journey-wrapper');
-                        if (clonedWrapper) {
-                            clonedWrapper.classList.add('export-mode');
+                    onclone: (clonedDoc, clonedTarget) => {
+                        if (!isAnnualReport) {
+                            prepareYearExport(clonedDoc, clonedTarget, width);
+                            return;
                         }
+                        // Reset only the cloned scroll position, never the visible report.
+                        clonedDoc.getElementById('journey-overlay').scrollTop = 0;
+                        clonedDoc.getElementById('journey-wrapper').classList.add('export-mode');
                         
-                        // Apply fixed export styles based on content type
-                        if (isAnnualReport) {
-                            // Use the helper function for annual report
-                            applyAnnualReportExportStyles(clonedDoc, currentPageNum);
-                            
-                            // Additional annual report specific fixes
-                            const clonedAnnualView = clonedDoc.querySelector('.annual-report-view.active');
-                            if (clonedAnnualView) {
-                                clonedAnnualView.style.cssText = `
-                                    display: flex !important;
-                                    flex-direction: column !important;
-                                    background: ${EXPORT_CONFIG.annualReport.colors.background} !important;
-                                    width: ${width}px !important;
-                                    height: auto !important;
-                                    overflow: visible !important;
-                                    padding: 20px !important;
-                                `;
-                            }
-                        } else {
-                            // Use the helper function for year view
-                            applyYearViewExportStyles(clonedDoc, width, height);
+                        applyAnnualReportExportStyles(clonedDoc, currentPageNum);
+
+                        // Additional annual report specific fixes
+                        const clonedAnnualView = clonedDoc.querySelector('.annual-report-view.active');
+                        if (clonedAnnualView) {
+                            clonedAnnualView.style.cssText = `
+                                display: flex !important;
+                                flex-direction: column !important;
+                                background: ${EXPORT_CONFIG.annualReport.colors.background} !important;
+                                width: ${width}px !important;
+                                height: auto !important;
+                                overflow: visible !important;
+                                padding: 20px !important;
+                            `;
                         }
-                        
-                        // Common fixes for both export types
+
+                        // Common export styles
                         
                         // Ensure body and html have solid backgrounds
                         if (clonedDoc.body) {
@@ -4594,22 +4644,7 @@
                             }
                             .report-page { display: none !important; }
                             .report-page.export-active { display: flex !important; flex-direction: column !important; }
-                            /* Hide footers inside report-pages - only show cloned footer at container level */
-                            .report-page .report-footer { display: none !important; }
-                            .annual-report-container > .report-footer { display: block !important; }
-                            /* Year view - ensure solid white background, no transparency */
-                            .year-view.active {
-                                background: #ffffff !important;
-                                background-color: #ffffff !important;
-                                background-image: none !important;
-                                opacity: 1 !important;
-                            }
-                            .year-view.active .section-card,
-                            .year-view.active .stat-box,
-                            .year-view.active .list-item {
-                                opacity: 1 !important;
-                            }
-                        `;
+                            `;
                         clonedDoc.head.appendChild(styleOverride);
                         
                         // Hide buttons and header in export
@@ -4626,6 +4661,7 @@
                             el.style.display = 'none';
                             el.style.height = '0';
                         });
+                        fitAnnualExport(clonedDoc);
                     }
                 });
                 
@@ -4645,120 +4681,28 @@
                 
                 ctx.save();
                 ctx.font = '24px Arial, sans-serif';
-                ctx.fillStyle = 'rgba(153, 0, 0, 0.5)';
+                ctx.fillStyle = 'rgba(111, 65, 15, 0.72)';
                 ctx.textAlign = 'right';
                 ctx.textBaseline = 'bottom';
                 ctx.fillText(watermark, canvas.width - 20, canvas.height - 15);
                 ctx.restore();
-                
-                const year = document.querySelector('.year-tab.active')?.dataset?.year || 
-                             document.querySelector('.annual-report-tab.active')?.dataset?.year?.replace('annual-', '') || 
-                             '2025';
                 
                 // Check if iOS
                 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || 
                               (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
                 
                 if (isIOS) {
-                    // On iOS, try Web Share API first, then fallback to new tab
-                    const dataUrl = canvas.toDataURL('image/png');
-                    
-                    // Convert to blob for sharing
-                    const response = await fetch(dataUrl);
-                    const blob = await response.blob();
-                    const file = new File([blob], `AO3-Journey-${year}.png`, { type: 'image/png' });
-                    
-                    // Try native share if available
-                    if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-                        try {
-                            await navigator.share({
-                                files: [file],
-                                title: `AO3 Journey ${year}`,
-                                text: '我的AO3年度报告'
-                            });
-                            debugLog('Shared successfully');
-                            return;
-                        } catch (shareErr) {
-                            debugLog('Share failed, opening in new tab:', shareErr);
-                        }
-                    }
-                    
-                    // Fallback: open in new tab with better styling
-                    const newWindow = window.open();
-                    if (newWindow) {
-                        newWindow.document.write(`
-                            <!DOCTYPE html>
-                            <html>
-                            <head>
-                                <meta name="viewport" content="width=device-width, initial-scale=1">
-                                <title>AO3 Journey - ${year}</title>
-                                <style>
-                                    body { 
-                                        margin: 0; 
-                                        padding: 20px;
-                                        background: linear-gradient(135deg, #fff5f5 0%, #ffe8e8 100%);
-                                        min-height: 100vh;
-                                        display: flex;
-                                        flex-direction: column;
-                                        align-items: center;
-                                    }
-                                    .tip {
-                                        background: #990000;
-                                        color: white;
-                                        padding: 12px 20px;
-                                        border-radius: 25px;
-                                        margin-bottom: 20px;
-                                        font-family: -apple-system, sans-serif;
-                                        font-size: 14px;
-                                        text-align: center;
-                                    }
-                                    img {
-                                        max-width: 100%;
-                                        height: auto;
-                                        border-radius: 12px;
-                                        box-shadow: 0 10px 40px rgba(0,0,0,0.2);
-                                    }
-                                </style>
-                            </head>
-                            <body>
-                                <div class="tip">📷 长按图片 → 保存到相册</div>
-                                <img src="${dataUrl}">
-                            </body>
-                            </html>
-                        `);
-                        newWindow.document.close();
-                    }
+                    await shareOrPreview(canvas, target, overlay);
                 } else {
-                    // Desktop - use blob download
-                    canvas.toBlob((blob) => {
-                        if (!blob) {
-                            alert('导出失败\nExport failed');
-                            return;
-                        }
-                        const url = URL.createObjectURL(blob);
-                        const link = document.createElement('a');
-                        link.download = `AO3-Journey-${year}.png`;
-                        link.href = url;
-                        document.body.appendChild(link);
-                        link.click();
-                        document.body.removeChild(link);
-                        URL.revokeObjectURL(url);
-                    }, 'image/png');
+                    await downloadCanvas(canvas, target.basename + '.png');
                 }
-                
                 debugLog('Export complete!');
             } catch (err) {
                 console.error('Export failed:', err);
                 debugLog('Export error:', err.message, err.stack);
                 alert('导出失败: ' + err.message);
             } finally {
-                // Remove export mode
-                const wrapper = document.getElementById('journey-wrapper');
-                wrapper?.classList.remove('export-mode');
-                
-                exportBtn.disabled = false;
-                exportBtn.textContent = '📷 Export';
-                exportInProgress = false;
+                target.finish();
             }
         };
         exportBtn.addEventListener('click', handleExport);

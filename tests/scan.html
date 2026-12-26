@@ -1,0 +1,509 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AO3 Journey scan regression tests</title>
+<pre id="result">Running…</pre>
+<div id="greeting"></div>
+<script>
+'use strict';
+// Serve the repo on localhost and open /tests/scan.html. All AO3 requests are simulated.
+const variants = ['AO3Journey.user.js', 'AO3Journey-Safari.user.js', 'AO3Journey-EN.user.js'];
+const result = document.querySelector('#result');
+const which = new URLSearchParams(location.search).get('variant');
+if (which === null) {
+    result.textContent = 'Results by script';
+    variants.forEach((_, i) => {
+        const frame = document.createElement('iframe');
+        frame.src = '?variant=' + i;
+        frame.style.cssText = 'display:block;width:98%;height:100px';
+        document.body.appendChild(frame);
+    });
+} else {
+    const script = variants[Number(which)];
+    run(script).then(() => {
+        result.textContent = 'PASS ' + script;
+        console.warn(result.textContent);
+    }).catch(error => {
+        result.textContent = 'FAIL ' + script + ' ' + error.message;
+        console.error(result.textContent, error.stack);
+    });
+}
+
+async function run(script) {
+    function check(condition, label) {
+        if (!condition) throw new Error(label);
+    }
+    const user = 'JourneyFixture' + Date.now() + which;
+    const greeting = document.querySelector('#greeting');
+    greeting.textContent = 'Hi, ' + user + '!';
+    const source = await (await fetch('../' + script)).text();
+    const pages = {};
+    let calls = [];
+    window.confirm = () => true;
+    let redirected = false;
+    window.mockYear = 2026;
+    let once;
+    let initialNotice = false, backgroundNotice = false;
+    window.fetch = async url => {
+        const key = url.replace(location.origin + '/users/' + user + '/', '').replace(location.origin, '');
+        calls.push(key);
+        const warning = /暂停浏览 AO3|pause browsing AO3/;
+        initialNotice = initialNotice || warning.test(document.querySelector('#progress-detail').textContent);
+        backgroundNotice = backgroundNotice || warning.test(document.querySelector('#journey-sync-step').textContent);
+        if (once && once.key === key) {
+            const body = once.body;
+            once = null;
+            return new Response(greeting.outerHTML + '<div id="main">' + body + '</div>');
+        }
+        if (!(key in pages)) throw new Error('Simulated interruption at ' + key);
+        const response = new Response(greeting.outerHTML + '<div id="main">' + pages[key] + '</div>');
+        if (redirected && key === 'readings?page=1') {
+            Object.defineProperty(response, 'url', { value: location.origin + '/users/' + user + '/preferences' });
+        }
+        return response;
+    };
+    // Run the same IIFE, replacing only network delay and external assets, and exposing test hooks.
+    const loader = document.createElement('script');
+    loader.textContent = source.replace('REQUEST_DELAY: 1300', 'REQUEST_DELAY: 0')
+        .replace("localStorage.getItem('ao3_journey_cache')", "window.legacyFixture")
+        .replace('return new Date().getFullYear();', 'return window.mockYear;')
+        .replace(/@import url.*fonts.googleapis.*;/g, '')
+        .split('https://archiveofourown.org/images/ao3_logos/logo_42.png').join('data:,')
+        .split('/images/ao3_logos/logo_42.png').join('data:,')
+        .replace(/    \/\/ =+ INITIALIZATION =+/,
+            'window.fixture = { beginExport, buildReadingArchive, startScan, openScanDatabase, readState, commentYear, stats: () => yearlyStats };');
+    document.body.appendChild(loader);
+    const api = window.fixture;
+    const scan = async (force = false) => {
+        calls = [];
+        await api.startScan(force);
+        return api.stats();
+    };
+    const state = async key => {
+        const db = await api.openScanDatabase(user);
+        try { return await api.readState(db, key); } finally { db.close(); }
+    };
+    const reading = (id, rating = 'general-audience', visits = 1) =>
+        `<li class="reading"><h4 class="heading"><a href="/works/${id}">Explicitly Yours</a></h4>
+        <span class="rating rating-${rating}"></span><dd class="words">100</dd>
+        <h4 class="viewed heading">Last visited: 1 Jan 2026 Visited ${visits} times</h4></li>`;
+    const history = ids => '<ol class="pagination"><li><a>4</a></li></ol>' + ids.map(id => reading(id)).join('');
+    const work = (id, words, kudos, comments, tags, start = '2026-01-01') => {
+        pages['/works/' + id] = `<h2 class="title">Book${id}</h2>
+            <dd class="published">${start}</dd><dd class="status">2026-01-01</dd>
+            <dd class="words">${words}</dd><dd class="kudos">${kudos}</dd><dd class="comments">${comments}</dd>
+            <dd class="relationship">${tags.map(tag => '<a class="tag">' + tag + '</a>').join('')}</dd>`;
+        return `<li class="work blurb"><h4 class="heading"><a href="/works/${id}">Book${id}</a></h4>
+            <p class="datetime">2026-01-01</p><dl class="stats">${words}</dl></li>`;
+    };
+    const comment = (id, workId, author, date) =>
+        `<li id="feedback_comment_${id}" class="comment" role="article"><h4 class="heading byline">
+        ${author ? '<a href="/users/' + author + '/pseuds/alias">Alias</a>' : 'Guest'}
+        <a href="/works/${workId}/comments/${id}">Book</a><span class="posted datetime">${date}</span></h4></li>`;
+    try {
+        pages['works?page=1'] = work(1, 98000, 30, 1, ['A', 'B', 'B']) +
+            work(2, 1000, 15, 60, ['C']) + work(3, 101, 1, 3, ['D'], '2025-12-31');
+        pages['inbox?page=1'] = comment(1, 1, 'Reader', '1 Jan 2026').repeat(2) +
+            comment(2, 1, '', '3 Jan 2026') + comment(3, 1, user, '2 Jan 2026') +
+            comment(4, 999, 'Other', '4 Jan 2026') + comment(5, 3, 'Reader', '31 Dec 2025');
+        pages['readings?page=1'] = history([1, 2, 3]);
+        pages['readings?page=2'] = history([4, 5, 6]);
+        pages['readings?page=3'] = history([7, 8, 9]);
+        await scan();
+        check((await state('progress')) && !(await state('cache')), 'interruption checkpoint');
+        pages['readings?page=1'] = history([10, 1, 2]);
+        pages['readings?page=2'] = history([3, 4, 5]);
+        pages['readings?page=3'] = history([6, 7, 8]);
+        pages['readings?page=4'] = history([9]);
+        const stats = await scan();
+        const { creator, reader } = stats[2026];
+        check(reader.fics === 10 && reader.workVisits[10] && reader.workVisits[3], 'shifted pages');
+        check(!calls.includes('readings?page=2') && !calls.includes('/works/1'), 'saved pages and details');
+        check(creator.relationships.A === 98000 && creator.relationships.B === 98000 &&
+            creator.relationshipWorks.A === 1 && creator.relationshipWorks.B === 1, 'CP credit');
+        check(creator.published === 2 && creator.works === 3 && stats[2025].creator.published === 1, 'first publication');
+        check(creator.words + stats[2025].creator.words === 99101 &&
+            creator.kudos + stats[2025].creator.kudos === 46, 'annual allocation');
+        check(creator.comments === 2 && creator.commenters.Alias === 1 &&
+            stats[2025].creator.comments === 1, 'inbox filtering');
+        const jan = new Date(2026, 0, 2);
+        const stamp = document.createElement('span');
+        stamp.textContent = '3 days ago';
+        check(api.commentYear(stamp, jan) === 2025, 'relative time');
+        stamp.textContent = '2025 days ago';
+        check(api.commentYear(stamp, jan) === 2020, 'day count is not a year');
+        stamp.title = '2026-01-01';
+        check(api.commentYear(stamp, jan) === 2026, 'absolute time takes precedence');
+        check(document.querySelector('.year-view .list-item-title').textContent === 'Book1' &&
+            document.querySelector('.report-section.creator').textContent.includes('Book1'), 'Kudos ranking');
+        check(reader.matureClicks === 0, 'rating ignores title');
+        pages['readings?page=1'] = '<p>Service unavailable</p>';
+        await scan();
+        check((await state('cache')).readings.size === 10 && await state('progress'), 'cache protection');
+        pages['readings?page=1'] = reading(11, 'mature', 3) + reading(12, 'explicit', 4) + reading(13, 'notrated', 12);
+        // Simulate a legitimate multi-page to single-page change.
+        await scan();
+        check((await state('cache')).readings.size === 10 && await state('progress') &&
+            calls.filter(key => key === 'readings?page=1').length === 2, 'missing pagination keeps the cache');
+        check((await scan(true))[2026].reader.matureClicks === 7, 'strict ratings');
+        const inboxPages = ids => {
+            const count = Math.ceil(ids.length / 10);
+            for (let page = 1; page <= count; page++) {
+                pages['inbox?page=' + page] = '<h2 class="heading">My Inbox (' + ids.length + ' comments, 0 unread)</h2>' +
+                    '<ol class="pagination"><li><a>' + count + '</a></li></ol>' +
+                    ids.slice(10 * (page - 1), 10 * page).map(id => comment(id, 1, 'Reader', '1 Jan 2026')).join('');
+            }
+        };
+        check(initialNotice && backgroundNotice, 'warn about browsing during initial and background scans');
+        const twenty = Array.from({ length: 20 }, (_, i) => i + 1);
+        inboxPages(twenty);
+        await scan(true);
+        const shifted = pages['inbox?page=2'].replace(comment(11, 1, 'Reader', '1 Jan 2026'),
+            comment(10, 1, 'Reader', '1 Jan 2026'));
+        once = { key: 'inbox?page=2', body: shifted };
+        await scan(true);
+        check(calls.filter(key => key === 'inbox?page=1').length === 2 &&
+            calls.filter(key => key === 'works?page=1').length === 1 &&
+            (await state('cache')).comments.size === 20 && !(await state('progress')), 'retry only the changing inbox');
+        const savedAt = (await state('cache')).savedAt;
+        pages['inbox?page=2'] = shifted;
+        await scan(true);
+        check((await state('cache')).savedAt === savedAt && (await state('progress')).rebuildInbox &&
+            calls.filter(key => key === 'inbox?page=2').length === 2, 'persistent overlap protects the saved report');
+        inboxPages(twenty);
+        check((await scan())[2026].creator.comments === 20 && calls.includes('inbox?page=2') &&
+            !(await state('progress')), 'clean resumption without broken inbox pages');
+        const comments = Array.from({ length: 57 }, (_, i) => i + 1);
+        inboxPages(comments);
+        check((await scan(true))[2026].creator.comments === 57, 'inbox baseline');
+        comments.splice(42, 1);
+        inboxPages(comments);
+        check((await scan())[2026].creator.comments === 56 && !(await state('cache')).comments.has('43'),
+            'deleted comment on page five without a page count change');
+        comments.unshift(58);
+        inboxPages(comments);
+        check((await scan())[2026].creator.comments === 57 && !calls.includes('inbox?page=2'),
+            'new comments still permit incremental updates');
+
+        // A small insertion shifts all page boundaries without invalidating old records.
+        function historyPages(ids) {
+            const count = Math.ceil(ids.length / 10);
+            for (let page = 1; page <= count; page++) {
+                pages['readings?page=' + page] = '<ol class="pagination"><li><a>' + count + '</a></li></ol>' +
+                    ids.slice(10 * (page - 1), 10 * page).map(id => reading(id)).join('');
+            }
+        }
+        const ids = Array.from({ length: 56 }, (_, index) => 200 + index);
+        historyPages(ids);
+        await scan(true);
+        ids.unshift(199);
+        historyPages(ids);
+        const clickScan = async selector => {
+            calls = [];
+            const button = document.querySelector('#refresh-journey');
+            document.querySelector(selector).click();
+            check(button.disabled, 'scan started by ' + selector);
+            for (let i = 0; i < 1500 && button.disabled; i++) await new Promise(resolve => setTimeout(resolve, 20));
+            check(!button.disabled, 'scan finished');
+            return api.stats();
+        };
+        const historyCalls = () => calls.filter(path => path.startsWith('readings')).join();
+        check((await clickScan('#refresh-journey'))[2026].reader.fics === 57 &&
+            historyCalls() === 'readings?page=1' && !calls.includes('/works/1'), 'incremental refresh after insertion');
+        check((await scan())[2026].reader.fics === 57 && historyCalls() === 'readings?page=1',
+            'unchanged feed stops on first page');
+        // A reported page count inconsistent with the merge must keep the previous report.
+        pages['readings?page=1'] = pages['readings?page=1'].replace('>6</a>', '>7</a>');
+        await scan();
+        check((await state('cache')).readings.size === 57 && (await state('progress')).rebuildHistory &&
+            /完整核对|Full check/.test(document.querySelector('#journey-sync').textContent), 'warn without overwriting');
+        ids.splice(36, 1);
+        historyPages(ids);
+        check((await scan())[2026].reader.fics === 56 && calls.includes('readings?page=2'), 'rebuild on resume');
+        ids.pop();
+        historyPages(ids);
+        check((await clickScan('#journey-recheck'))[2026].reader.fics === 55 && calls.includes('readings?page=6') &&
+            !(await state('progress')), 'full check detects last page deletion');
+
+        const many = Array.from({ length: 80 }, (_, i) => 300 + i);
+        historyPages(many);
+        pages['readings?page=8'] = pages['readings?page=8'].replace(reading(372),
+            '<li class="deleted reading"><h4 class="viewed heading">Deleted work, last visited 1 Jan 2026</h4>' +
+            '<form action="/users/' + user + '/readings/909073?page=8"></form></li>');
+        await scan(true);
+        await scan();
+        check((await state('cache')).readings.has('reading-909073') && !calls.includes('readings?page=2'),
+            'deleted work has a stable reading ID');
+        // Restore the same work before subsequent tests replace the feed.
+        historyPages(many);
+        pages['readings?page=8'] = pages['readings?page=8'].replace(reading(372),
+            reading(372).replace('</li>', '<form action="/users/' + user + '/readings/909073"></form></li>'));
+        check((await scan(true))[2026].reader.fics === 80, 'restored placeholder is not a second work');
+        historyPages(many);
+        delete pages['readings?page=5'];
+        await scan(true);
+        many.unshift(299);
+        historyPages(many);
+        delete pages['readings?page=7'];
+        await scan();
+        check(await state('progress') && !calls.includes('readings?page=2'), 'second interruption');
+        historyPages(many);
+        check((await scan())[2026].reader.fics === 81 && !calls.includes('readings?page=2') &&
+            calls.includes('readings?page=7'), 'realigned checkpoints survive two interruptions');
+        const prefs = '<h2 class="heading">Preferences</h2>';
+        pages['readings?page=1'] = prefs;
+        await scan();
+        check(await state('progress') && !(await state('cache')).historyDisabled, 'unexplained redirect pauses');
+        redirected = true;
+        pages['readings?page=1'] = prefs + '<input type="checkbox" name="preference[history_enabled]">';
+        await scan();
+        const disabled = await state('cache');
+        check(disabled.historyDisabled && disabled.readings.size === 81 && !(await state('progress')) &&
+            document.querySelector('.report-section.creator') && !document.querySelector('.report-section.reader'),
+            'creator-only view keeps private reading cache');
+        document.querySelector('#confirm-yes-btn').click();
+        const creatorExport = api.beginExport(document.querySelector('#export-journey'));
+        check(creatorExport.basename === 'AO3-Journey-2026-Creator', 'creator-only export');
+        creatorExport.finish();
+        redirected = false;
+        historyPages(many);
+        check((await scan())[2026].reader.fics === 81, 'history restored when enabled');
+
+        // Seed a 1.0.5-style snapshot whose stored page count exceeded the former cap.
+        const pagination = '<ol class="pagination"><li><a>102</a></li></ol>';
+        for (let page = 1; page <= 101; page++) {
+            pages['inbox?page=' + page] = pagination + comment(page, 1, 'Reader', '1 Jan 2026');
+        }
+        const legacy = await state('cache');
+        legacy.pageCounts.inbox = 102;
+        delete legacy.inboxComplete;
+        legacy.comments.clear();
+        for (let id = 1; id <= 100; id++) {
+            legacy.comments.set(String(id), { id: String(id), workId: '1', year: 2026, commenterName: 'Alias' });
+        }
+        const db = await api.openScanDatabase(user);
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction('state', 'readwrite');
+            tx.objectStore('state').put(legacy, 'cache');
+            tx.oncomplete = resolve;
+            tx.onabort = () => reject(tx.error);
+        });
+        db.close();
+        await scan();
+        check(calls.includes('inbox?page=102') && await state('progress') &&
+            (await state('cache')).comments.size === 100, 'incomplete legacy cache and interruption');
+        pages['inbox?page=102'] = pagination + comment(102, 1, 'Reader', '1 Jan 2026');
+        check((await scan())[2026].creator.comments === 102 && !calls.includes('inbox?page=50'),
+            'resume beyond page 100');
+        check((await scan())[2026].creator.comments === 102 && !calls.includes('inbox?page=9'),
+            'incremental inbox after full scan');
+
+        const q = selector => document.querySelector(selector);
+        q('#confirm-yes-btn').click();
+        const carousel = q('.report-carousel');
+        carousel.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 350 }));
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 350 }));
+        check(q('.page-dot.active').dataset.page === '1', 'single click keeps creator card');
+        const button = q('#export-journey');
+        const capture = api.beginExport(button);
+        check(capture.basename === 'AO3-Journey-2026-Creator' && !api.beginExport(button), 'lock first card');
+        const next = q('.page-dot[data-page="2"]');
+        next.click();
+        q('.year-tab[data-year="2025"]').click();
+        check(q('.annual-report-view.active') && q('.page-dot.active').dataset.page === '1', 'block navigation');
+        capture.finish();
+        next.click();
+        const readerExport = api.beginExport(button);
+        check(readerExport.basename === 'AO3-Journey-2026-Reader', 'second card');
+        readerExport.finish();
+        q('.year-tab[data-year="2025"]').click();
+        const summary = api.beginExport(button);
+        check(summary.basename === 'AO3-Journey-2025-Summary', 'numbered year');
+        summary.finish();
+        pages['inbox?page=1'] = '<h2 class="heading">My Inbox (0 comments, 0 unread)</h2>';
+        check((await scan(true))[2026].creator.comments === 0, 'empty inbox ignores lifetime totals');
+        pages['works?page=1'] = '<ol class="work index group"></ol>';
+        await scan(true);
+        q('#confirm-yes-btn').click();
+        const onlyReader = api.beginExport(button);
+        check(onlyReader.basename === 'AO3-Journey-2026-Reader', 'reader-only card');
+        onlyReader.finish();
+        pages['readings?page=1'] = '<h2 class="heading">History</h2><h3 class="landmark">List of History Items</h3>';
+        check(!Object.keys(await scan(true)).length && !(await state('progress')), 'genuine empty account');
+
+        // Start from an old IndexedDB snapshot and a title-keyed v1.0.0 mobile cache.
+        const probe = await state('cache');
+        delete probe.readingCutoffs;
+        const oldRow = { id: '777', year: 2025, title: 'Same title', url: '/works/777', visits: 3,
+            mature: true, words: 80, author: 'Old author', tags: [], fandoms: [], relationships: [] };
+        probe.readings = new Map([['777', oldRow]]);
+        // A 1.0.9 cache hid this entry only while the scan year was 2025.
+        probe.year = 2025;
+        probe.readingArchive = new Map([['766', [{ ...oldRow, id: '766' }]]]);
+        const seed = await api.openScanDatabase(user);
+        await new Promise((resolve, reject) => {
+            const tx = seed.transaction('state', 'readwrite');
+            tx.objectStore('state').put(probe, 'cache');
+            tx.oncomplete = resolve;
+            tx.onabort = () => reject(tx.error);
+        });
+        seed.close();
+        const old = { username: user, version: 4, data: {
+            2024: { reader: { workVisits: { Previous: { url: '/works/778', visits: 1 } } } },
+            2025: { reader: { workVisits: {
+                'Same title': { url: 'https://archiveofourown.org/works/778/chapters/2', visits: 3 },
+                Unknown: { url: '#', visits: 99 }, Foreign: { url: 'https://example.org/works/779', visits: 7 }
+            } } }
+        } };
+        window.legacyFixture = JSON.stringify(old);
+        check(api.buildReadingArchive(user + 'Other', null, new Map()).readingArchive.size === 0, 'ignore another account');
+        const live = new Map([['777', { ...oldRow, year: 2026, visits: 4, mature: false }]]);
+        const early = api.buildReadingArchive(user, { readings: probe.readings }, live).readingArchive;
+        check(early.get('777')[0].visits === 3 && !early.get('777')[0].mature,
+            'unverified ratings from old versions cannot count as mature');
+        const latest = count => {
+            pages['readings?page=1'] = reading(777, 'mature', count) + reading(778, 'explicit', 4) + reading(779);
+        };
+        latest(4);
+        Object.defineProperty(window, 'legacyFixture', { configurable: true,
+            get() { throw new DOMException('Storage temporarily unavailable', 'InvalidStateError'); }
+        });
+        await scan(true);
+        check(!(await state('cache')).legacyVisitsImported && !(await state('progress')),
+            'blocked legacy storage does not prevent scanning or mark migration complete');
+        delete window.legacyFixture;
+        window.legacyFixture = JSON.stringify(old);
+        const split = await scan();
+        check((await state('cache')).legacyVisitsImported, 'migration retries after storage returns');
+        const visits = (stats, year, id) => stats[year]?.reader.workVisits[id]?.visits || 0;
+        check(!visits(split, 2025, 766), 'upgrade preserves an earlier removal after New Year');
+        check(visits(split, 2025, 777) === 3 && visits(split, 2026, 777) === 1 &&
+            split[2025].reader.authors['Old author'].visits === 3, '3 to 4 on a full check after upgrade');
+        check(visits(split, 2024, 778) === 1 && visits(split, 2025, 778) === 2 &&
+            visits(split, 2026, 778) === 1 && visits(split, 2025, 779) === 0 &&
+            split[2026].reader.matureClicks === 2, 'legacy import, rating and ID matching');
+        check(split[2025].reader.words === 180 && split[2026].reader.words === 300, 'count words once per work per year');
+        window.legacyFixture = null;
+        check(visits(await clickScan('#refresh-journey'), 2026, 777) === 1, 'same counter after refresh');
+        latest(6);
+        check(visits(await scan(), 2026, 777) === 3, 'subsequent visits in same year');
+        latest(2);
+        check(visits(await scan(true), 2026, 777) === 3, 'counter regression keeps saved visits');
+        latest(6);
+        check(visits(await scan(), 2026, 777) === 3, 'recovery does not double count');
+        pages['readings?page=1'] = reading(777, 'mature', 8).replace('Jan 2026', 'Jan 2028');
+        const later = await clickScan('#journey-recheck');
+        check(visits(later, 2025, 777) === 3 && visits(later, 2026, 777) === 3 &&
+            visits(later, 2027, 777) === 0 && visits(later, 2028, 777) === 2 &&
+            visits(later, 2025, 778) === 2, 'multi-year gap and missing older work');
+        pages['readings?page=1'] = '<ol class="pagination"><li><a>2</a></li></ol>' +
+            reading(777, 'mature', 9).replace('Jan 2026', 'Jan 2028');
+        delete pages['readings?page=2'];
+        await scan(true);
+        check((await state('cache')).readings.get('777').visits === 8 && await state('progress'),
+            'interruption preserves the committed baseline');
+        pages['readings?page=2'] = pages['readings?page=1'].replace('/works/777', '/works/888');
+        const resumed = await scan();
+        check(visits(resumed, 2028, 777) === 3 && visits(resumed, 2025, 777) === 3,
+            'resume applies the extra visit once');
+
+        // Two consecutive interruptions across New Year, then a full check.
+        const twoPages = '<ol class="pagination"><li><a>2</a></li></ol>';
+        const observed = (year, count) => twoPages + reading(901, 'mature', count).replace('Jan 2026', 'Jan ' + year);
+        window.mockYear = 2025;
+        pages['readings?page=1'] = observed(2025, 3);
+        delete pages['readings?page=2'];
+        await scan(true);
+        check((await state('progress')).year === 2025, 'December checkpoint');
+        window.mockYear = 2026;
+        pages['readings?page=1'] = observed(2026, 4);
+        await scan();
+        check((await state('priorVisits')).get('2025:901').visits === 3, 'keep December after a second interruption');
+        window.mockYear = 2027;
+        pages['readings?page=1'] = observed(2027, 5);
+        pages['readings?page=2'] = twoPages + reading(902);
+        for (const force of [false, true]) {
+            const report = await scan(force);
+            check(visits(report, 2025, 901) === 3 && visits(report, 2026, 901) === 1 &&
+                visits(report, 2027, 901) === 1 && (await state('cache')).year === 2027 &&
+                !(await state('priorVisits')), 'checkpoints applied once across years');
+        }
+        // A removed work still has the same reading form. Keep the known
+        // title, word count and rating even after the work link disappears.
+        const form = '<form action="/users/' + user + '/readings/9109?page=1"></form>';
+        const known = reading(910, 'mature', 4).replace('</li>', form + '</li>');
+        pages['readings?page=1'] = known;
+        const before = await scan(true);
+        pages['readings?page=1'] = '<li class="deleted reading"><h4 class="viewed heading">' +
+            'Deleted work, last visited 1 Jan 2026</h4>' + form + '</li>';
+        const after = await scan();
+        check(visits(after, 2026, 910) === 4 && !visits(after, 2026, 'reading-9109') &&
+            after[2026].reader.fics === before[2026].reader.fics &&
+            after[2026].reader.words === before[2026].reader.words &&
+            after[2026].reader.matureClicks === before[2026].reader.matureClicks, 'deleted work counted once');
+        pages['readings?page=1'] = known.replace('Jan 2026', 'Jan 2027').replace('Visited 4', 'Visited 5');
+        const restored = await scan(true);
+        check(visits(restored, 2026, 910) === 4 && visits(restored, 2027, 910) === 1 &&
+            !visits(restored, 2026, 'reading-9109'), 'work returns with a single extra visit');
+
+        // A missing row and an author deletion affect the same report differently.
+        const feed = 'readings?page=1';
+        const dated = (id, year, n) => reading(id, 'mature', n).replace('Jan 2026', 'Jan ' + year)
+            .replace('</li>', '<form action="/users/' + user + '/readings/' + (id + 10000) + '"></form></li>');
+        const deleted = (id, year) => '<li class="deleted reading"><h4 class="viewed heading">' +
+            'Deleted work, last visited 1 Jan ' + year + '</h4><form action="/users/' + user +
+            '/readings/' + (id + 10000) + '"></form></li>';
+        const blank = '<h2 class="heading">History</h2><h3 class="landmark">List of History Items</h3>';
+        window.mockYear = 2028;
+        pages[feed] = dated(931, 2028, 3);
+        await scan(true);
+        window.mockYear = 2029;
+        pages[feed] = dated(931, 2029, 5) + dated(932, 2029, 4);
+        const both = await scan();
+        check(visits(both, 2028, 931) === 3 && visits(both, 2029, 931) === 2, 'yearly baseline');
+        const intact = (await state('cache')).savedAt;
+        once = { key: feed, body: dated(932, 2029, 4) };
+        await scan();
+        check((await state('cache')).savedAt === intact && await state('progress'),
+            'a transient omission never commits a removal');
+        check(visits(await scan(), 2029, 931) === 2, 'stable after retry');
+        redirected = true;
+        pages[feed] = prefs + '<input type="checkbox" name="preference[history_enabled]">';
+        await scan();
+        check((await state('cache')).historyDisabled && !(await state('cache')).readingCutoffs.has('2029:931'),
+            'disabled History is not a removal');
+        redirected = false;
+        pages[feed] = deleted(932, 2029);
+        const removed = await scan();
+        check(historyCalls() === feed + ',' + feed && visits(removed, 2028, 931) === 3 &&
+            visits(removed, 2029, 931) === 0 && visits(removed, 2029, 932) === 4 &&
+            removed[2029].reader.fics === 1 && removed[2029].reader.words === 100 &&
+            removed[2029].reader.matureClicks === 4, 'hide only current visits and retain deleted work');
+        check(visits(await scan(), 2029, 932) === 4 && historyCalls() === feed, 'no routine verification overhead');
+        pages[feed] = blank;
+        check(visits(await scan(true), 2029, 932) === 4, 'keep known data after a deleted placeholder disappears');
+        window.mockYear = 2030;
+        for (const force of [false, true]) {
+            const nextYear = await scan(force);
+            check(visits(nextYear, 2028, 931) === 3 && visits(nextYear, 2029, 931) === 0 &&
+                visits(nextYear, 2029, 932) === 4 && nextYear[2029].reader.fics === 1,
+                'removed visits stay hidden across rollover and full check');
+        }
+        // Recovery of a temporarily missing batch must not suppress live
+        // entries forever or restore other works that are still absent.
+        pages[feed] = dated(933, 2030, 2) + dated(934, 2030, 3);
+        await scan();
+        pages[feed] = blank;
+        await scan();
+        pages[feed] = dated(933, 2030, 2) + deleted(934, 2030);
+        const recovered = await scan(true);
+        check(visits(recovered, 2030, 933) === 2 && visits(recovered, 2030, 934) === 3 &&
+            visits(recovered, 2029, 931) === 0, 'recovered batch and matching Deleted Work');
+        pages[feed] = dated(931, 2030, 6);
+        const again = await scan();
+        check(visits(again, 2030, 931) === 1 && visits(again, 2029, 931) === 0 &&
+            visits(again, 2028, 931) === 3, 'only new visits after removal count');
+    } finally {
+        indexedDB.deleteDatabase('ao3-journey-v1-' + user);
+    }
+}
+</script>
