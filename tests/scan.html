@@ -256,6 +256,8 @@ async function run(script) {
         check(api.commentYear(stamp, jan) === 2025, 'relative time');
         stamp.textContent = '2025 days ago';
         check(api.commentYear(stamp, jan) === 2020, 'day count is not a year');
+        stamp.textContent = '2025 天前';
+        check(api.commentYear(stamp, jan) === 2020, 'translated day count is not a calendar year');
         stamp.title = '2026-01-01';
         check(api.commentYear(stamp, jan) === 2026, 'absolute time takes precedence');
         check(document.querySelector('.year-view .list-item-title').textContent === 'Book1' &&
@@ -449,7 +451,40 @@ async function run(script) {
         document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 350 }));
         check(q('.page-dot.active').dataset.page === '1', 'single click keeps creator card');
         const button = q('#export-journey');
+        // A late renderer cannot save an image or unlock a newer export.
+        const deadline = api.config.EXPORT_TIMEOUT;
+        const originalCanvas = window.html2canvas;
+        // Simulate a blocked CDN without making an external request.
+        const append = document.head.appendChild;
+        let requestedLibrary = false;
+        try {
+            document.head.appendChild = function(node) {
+                if (node.tagName !== 'SCRIPT') return append.call(this, node);
+                requestedLibrary = true;
+                return node;
+            };
+            api.config.EXPORT_TIMEOUT = 100;
+            button.click();
+            for (let n = 0; button.disabled && n < 100; n++) await new Promise(resolve => setTimeout(resolve, 20));
+            check(requestedLibrary && !button.disabled && !q('#journey-wrapper').hasAttribute('inert'),
+                'blocked export library releases controls');
+        } finally {
+            document.head.appendChild = append;
+        }
+        let lateRender, downloaded = false;
+        window.html2canvas = () => new Promise(resolve => { lateRender = resolve; });
+        api.config.EXPORT_TIMEOUT = 100;
+        button.click();
+        check(button.disabled, 'hung renderer acquires lock');
+        for (let n = 0; button.disabled && n < 100; n++) await new Promise(resolve => setTimeout(resolve, 20));
+        check(lateRender && !button.disabled && !q('#journey-wrapper').hasAttribute('inert') &&
+            /超时|timed out/.test(q('#journey-sync').textContent), 'export timeout releases controls');
+        api.config.EXPORT_TIMEOUT = deadline;
+        window.html2canvas = originalCanvas;
         const capture = api.beginExport(button);
+        lateRender({ width: 1, height: 1, toBlob() { downloaded = true; } });
+        await new Promise(resolve => setTimeout(resolve, 30));
+        check(button.disabled && !downloaded, 'ignore delayed export result');
         check(capture.basename === 'AO3-Journey-2026-Creator' && !api.beginExport(button), 'lock first card');
         const next = q('.page-dot[data-page="2"]');
         next.click();
@@ -647,6 +682,87 @@ async function run(script) {
         const again = await scan();
         check(visits(again, 2030, 931) === 1 && visits(again, 2029, 931) === 0 &&
             visits(again, 2028, 931) === 3, 'only new visits after removal count');
+
+        // Detail failures are local to the work. Only reliable dates count.
+        const notes = () => q('#journey-notes').textContent;
+        pages['works?page=1'] = work(950, 500, 5, 1, ['A']) + work(951, 800, 8, 2, ['B']);
+        pages['inbox?page=1'] = comment(950, 950, 'A', '1 Jan 2026');
+        await scan(true);
+        pages['works?page=1'] = work(950, 600, 6, 1, ['A']) + work(951, 800, 8, 2, ['B']) +
+            work(952, 700, 7, 3, ['C']) + work(953, 50, 1, 0, [])
+                .replace('<dl class="stats">50', '<dl class="stats"><dd class="published">2026-01-01</dd><dd class="words">50</dd>');
+        const restoredDetail = pages['/works/952'];
+        pages['/works/952'] = '<h2>Restricted</h2>';
+        pages['inbox?page=1'] = comment(950, 950, 'A', '?') + comment(951, 951, 'B', '?') +
+            comment(952, 952, 'C', '2 Jan 2026') + '<li class="comment">Broken</li>';
+        window.fetch = url => /\/works\/(950|953)$/.test(url)
+            ? Promise.resolve(new Response('Forbidden', { status: 403 })) : serve(url);
+        const partial = await scan(true);
+        const fallback = await state('cache');
+        check(fallback.issues.cachedWorks === 1 && fallback.issues.skippedWorks === 1 &&
+            fallback.issues.listedWorks === 1 && fallback.works.get('950').words === 500 &&
+            !fallback.works.get('952').pubYear && partial[2026].creator.words === 1350,
+            '403, missing date, cached work, explicit listing date');
+        check(!fallback.inboxComplete && fallback.issues.cachedComments === 1 &&
+            fallback.issues.skippedComments === 2 && partial[2026].creator.comments === 2 &&
+            notes() && !notes().includes(user), 'malformed comments and dated feedback on unavailable work');
+        window.fetch = serve;
+        pages['/works/952'] = restoredDetail;
+        pages['inbox?page=1'] = comment(950, 950, 'A', '1 Jan 2026') + comment(951, 951, 'B', '2 Jan 2026');
+        const fixed = await scan();
+        check(fixed[2026].creator.words === 2150 && calls.includes('/works/950') && calls.includes('/works/952') &&
+            calls.includes('/works/953') && !calls.includes('/works/951') && !notes() &&
+            (await state('cache')).inboxComplete, 'refresh retries only affected details despite matching signatures');
+
+        // Overlapping History pages must also be detected without a prior baseline.
+        pages[feed] = twoPages + dated(960, 2030, 1);
+        pages['readings?page=2'] = twoPages + dated(961, 2030, 1);
+        once = { key: 'readings?page=2', body: pages[feed] };
+        await scan(true);
+        check((await state('cache')).readings.size === 2 && calls.filter(k => k === 'readings?page=2').length === 2 &&
+            !await state('progress'), 'recover transient History overlap');
+        const stable = (await state('cache')).savedAt;
+        pages['readings?page=2'] = pages[feed];
+        await scan(true);
+        check((await state('cache')).savedAt === stable && (await state('progress')).rebuildHistory &&
+            calls.filter(k => k === 'readings?page=2').length === 2, 'bound History retries and protect report');
+        pages['readings?page=2'] = twoPages + dated(961, 2030, 1);
+        await scan();
+        check(!await state('progress'), 'resume after History stabilizes');
+
+        // A failed atomic save must leave the prior cache and last good checkpoint intact.
+        const beforeQuota = (await state('cache')).savedAt;
+        const put = IDBObjectStore.prototype.put;
+        let refused = 0;
+        IDBObjectStore.prototype.put = function(value, key) {
+            if (this.name === 'pages' || key === 'cache') {
+                refused++;
+                throw new DOMException('Full', 'QuotaExceededError');
+            }
+            return put.apply(this, arguments);
+        };
+        try {
+            pages['works?page=1'] = work(950, 1234, 5, 0, []);
+            const temporary = await scan(true);
+            check(temporary[2026].creator.words === 1234 && refused === 2 && (await state('cache')).savedAt === beforeQuota &&
+                await state('progress') && /未保存|not saved/.test(notes()), 'quota permits temporary report and preserves cache');
+        } finally {
+            IDBObjectStore.prototype.put = put;
+        }
+        await scan();
+        check(!notes() && !await state('progress') && (await state('cache')).works.get('950').words === 1234,
+            'save after quota recovery');
+
+        // Account loss and site-wide blocking must never become partial success.
+        const beforeLogout = (await state('cache')).savedAt;
+        window.fetch = url => url.endsWith('/works/950')
+            ? Promise.resolve(new Response('<form id="new_user"></form><div id="main"></div>')) : serve(url);
+        await api.startScan(true);
+        check((await state('cache')).savedAt === beforeLogout && await state('progress') &&
+            !Object.keys(api.stats()).length && !api.busy() && !notes(), 'login loss clears the screen, not saved data');
+        window.fetch = serve;
+        await scan();
+        check(!await state('progress') && api.stats()[2026].creator.words === 1234, 'recover after signing back in');
     } finally {
         indexedDB.deleteDatabase('ao3-journey-v1-' + user);
     }

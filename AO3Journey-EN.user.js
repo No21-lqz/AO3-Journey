@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: English Edition
 // @namespace    http://tampermonkey.net/
-// @version      1.0.16
+// @version      1.0.17
 // @author       No21-lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -43,6 +43,7 @@
     const CONFIG = {
         REPORT_YEAR: 2026,
         NETWORK_TIMEOUT: 30000,
+        EXPORT_TIMEOUT: 45000,
         STORAGE_TIMEOUT: 30000,
         REQUEST_DELAY: 1300, // Delay between requests (ms) to respect AO3's servers
         OVERLAP_COUNT: 8, // Consecutive matching entries before reusing older activity
@@ -150,7 +151,7 @@
             display: none;
         }
         
-        #journey-sync, #journey-sync-step {
+        #journey-sync, #journey-sync-step, #journey-notes {
             color: ${THEME.muted};
             font-size: 12px;
             line-height: 1.45;
@@ -166,6 +167,7 @@
             text-decoration: underline !important;
             cursor: pointer;
         }
+        #journey-notes:not(:empty) { margin: 4px 0; }
         #journey-recheck[hidden] { display: none !important; }
         #journey-sync-step:not(:empty)::before {
             content: ' · ';
@@ -1870,6 +1872,9 @@
                 }
             };
             tx.oncomplete = () => resolve(revision + 1);
+            tx.onerror = event => {
+                if (event.target.error?.name === 'QuotaExceededError') error = event.target.error;
+            };
             tx.onabort = () => reject(error || tx.error);
             return tx;
         });
@@ -2199,6 +2204,20 @@
     }
 
     async function runScan(db, username, forceFullScan, savedCache, revision) {
+        let memoryOnly = false;
+        const quotaNotice = 'Storage full. New progress is only in this tab.';
+        async function persist(write, final = false) {
+            if (memoryOnly && !final) return;
+            try {
+                revision = await commitScan(db, revision, write);
+                memoryOnly = false;
+            } catch (error) {
+                if (error.name !== 'QuotaExceededError') throw error;
+                // The aborted transaction preserves the last successful checkpoint.
+                // Try again when the final transaction can release all saved pages.
+                memoryOnly = true;
+            }
+        }
         const previous = await readState(db, 'progress');
         let progress;
         if (!forceFullScan && previous) {
@@ -2229,7 +2248,7 @@
             }
         }
         if (changed) {
-            revision = await commitScan(db, revision, state => state.put(priorVisits, 'priorVisits'));
+            await persist(state => state.put(priorVisits, 'priorVisits'));
         }
         // Old checkpoints stored work signatures on listing rows only. Recover
         // them so an upgrade can reuse verified detail pages during a long scan.
@@ -2247,7 +2266,7 @@
                 label: 'Starting scan',
                 savedAt: Date.now()
             };
-            revision = await commitScan(db, revision, (state, pages) => {
+            await persist((state, pages) => {
                 pages.clear();
                 state.put(progress, 'progress');
             });
@@ -2263,8 +2282,10 @@
         async function request(label, percent, url, parse, recheck = false) {
             function reportWait(message) {
                 const step = document.getElementById('journey-sync-step');
-                if (completedUser && step) step.textContent = label + ' · ' + (message || scanNotice);
-                updateProgress(label, message || 'Progress saves automatically. ' + scanNotice, percent);
+                const note = memoryOnly ? quotaNotice + ' ' : '';
+                if (completedUser && step) step.textContent = label + ' · ' + note + (message || scanNotice);
+                const saving = memoryOnly ? '' : 'Progress saves automatically. ';
+                updateProgress(label, note + (message || saving + scanNotice), percent);
             }
             const { doc, responseUrl } = await fetchWithRetry(url, recheck, username, reportWait);
             assertAccount(username);
@@ -2278,7 +2299,7 @@
         async function save(key, label, result, resetSection = false) {
             progress.label = label;
             progress.savedAt = Date.now();
-            revision = await commitScan(db, revision, (state, pages) => {
+            await persist((state, pages) => {
                 if (resetSection) {
                     pages.delete(IDBKeyRange.bound([key[0], 1], [key[0], Number.MAX_SAFE_INTEGER]));
                 }
@@ -2290,6 +2311,7 @@
         const profile = location.origin + '/users/' + encodeURIComponent(username);
         const scanNotice = 'Please pause browsing AO3 while scanning to keep the results accurate.';
         const pageCounts = {};
+        const issues = { cachedWorks: 0, listedWorks: 0, skippedWorks: 0, cachedComments: 0, skippedComments: 0 };
         let inboxTotal = 0;
         let historyDisabled = false;
         async function scanPages(section, start, end, parse, consume, reuseTail, verifyTail) {
@@ -2302,14 +2324,15 @@
                         return { disabled: true };
                     }
                     return parseListPage(doc, section, page, parse);
-                }, recheck || (section === 'inbox' && progress.rebuildInbox));
+                }, recheck || (section === 'inbox' && (progress.rebuildInbox || savedCache?.inboxComplete === false)) ||
+                    (section === 'readings' && progress.rebuildHistory));
 
             // Probe both ends of a saved run. A new prefix shifts every page boundary.
             // Reuse the interior only when the shifted rows still match at the far end.
             let saved = [];
             for (let page = 1; ; page++) {
                 const result = savedPages.get(JSON.stringify([section, page]));
-                if (result?.format !== SCAN_FORMAT) break;
+                if (result?.format !== SCAN_FORMAT || result.partial) break;
                 saved.push(result);
             }
             const historyPages = section === 'readings' ? [] : null;
@@ -2354,6 +2377,7 @@
                 }
             }
 
+            if (resume && (first.partial || last.partial)) resume = false;
             if (resume && section === 'inbox' && (first.inboxTotal != null || saved[0].inboxTotal != null)) {
                 // A changed inbox can contain deletions or filtered-out comments.
                 resume = saved[0].inboxTotal != null && first.inboxTotal === saved[0].inboxTotal + additions;
@@ -2362,7 +2386,7 @@
                 const shifted = first.rowCount === first.items.length && saved[0].rowCount === first.rowCount
                     ? shiftCheckpoints(saved, first, last, additions) : null;
                 if (shifted) {
-                    revision = await commitScan(db, revision, (_, pages) => {
+                    await persist((_, pages) => {
                         shifted.forEach((row, i) => pages.put(row, [section, i + 1]));
                     });
                     saved = shifted;
@@ -2396,8 +2420,21 @@
                     result = page === total && tailProbe ? tailProbe : await read(page);
                     await save([section, page], label(page), result);
                 }
-                if (historyPages) historyPages.push(result);
+                if (historyPages) {
+                    // A new visit can move the last work onto the following page.
+                    if (result.total !== first.total || result.items.some(row => history.items.has(identities.resolve(row).id))) {
+                        const error = new Error('History keeps changing. Pause browsing and reopen Journey.');
+                        error.name = 'HistoryChanged';
+                        throw error;
+                    }
+                    historyPages.push(result);
+                }
                 if (seenInbox) {
+                    if (result.partial) {
+                        issues.cachedComments += result.partial.cached;
+                        issues.skippedComments += result.partial.skipped;
+                        reuseTail = null;
+                    }
                     if (result.total !== first.total ||
                         (result.inboxTotal != null && first.inboxTotal != null &&
                          result.inboxTotal !== first.inboxTotal)) inboxChanged();
@@ -2424,6 +2461,8 @@
                     if (expected == null) {
                         // Some layouts omit the total. Probe the end once instead.
                         if (!tailProbe) tailProbe = await read(total);
+                        if (tailProbe.total !== total) inboxChanged();
+                        if (tailProbe.partial) continue;
                         expected = (total - 1) * first.rowCount + tailProbe.rowCount;
                     }
                     if (expected !== cache.inboxTotal + inbox.added) continue;
@@ -2438,7 +2477,7 @@
                 historyPages, read, checkedFirst) === false) {
                 // The next attempt must not reuse the suspect page boundaries.
                 progress.rebuildHistory = true;
-                revision = await commitScan(db, revision, (state, pages) => {
+                await persist((state, pages) => {
                     pages.delete(IDBKeyRange.bound(['readings', 1], ['readings', Number.MAX_SAFE_INTEGER]));
                     state.put(progress, 'progress');
                 });
@@ -2453,7 +2492,7 @@
         const listings = new Map();
         await scanPages('works', 1, 5, readListings, item => listings.set(item.id, item));
         const works = new Map();
-        for (const { id, signature } of listings.values()) {
+        for (const { id, signature, fallback } of listings.values()) {
             const old = cache?.works.get(id);
             if (signature && old?.signature === signature) {
                 works.set(id, old);
@@ -2467,7 +2506,25 @@
                 continue;
             }
             const label = 'Scanning work ' + (works.size + 1) + ' of ' + listings.size;
-            const work = await request(label, 5 + 15 * works.size / listings.size, url, doc => readWork(doc, url));
+            let work;
+            try {
+                work = await request(label, 5 + 15 * works.size / listings.size, url,
+                    doc => readWork(doc, url), !!savedCache?.works.get(id)?.needsRefresh);
+            } catch (error) {
+                if (![403, 404, 410].includes(error.status)) throw error;
+                assertAccount(username);
+            }
+            if (!work) {
+                // Only the detail page failed. Keep the ID for dated Inbox comments,
+                // but never use the last update as the original publication date.
+                const prior = saved || savedCache?.works.get(id);
+                const cached = prior?.pubYear && prior.workUrl === url ? prior : null;
+                if (cached) issues.cachedWorks++;
+                else if (fallback?.pubYear) issues.listedWorks++;
+                else issues.skippedWorks++;
+                works.set(id, { ...(cached || fallback), signature: null, needsRefresh: true });
+                continue;
+            }
             work.signature = signature;
             await save(key, label, work);
             works.set(id, work);
@@ -2477,50 +2534,60 @@
         // Older snapshots may have counted duplicate inbox rows as complete.
         const completeInbox = compatible && cache.inboxComplete && cache.inboxTotal != null &&
             (cache.inboxVerified || cache.inboxTotal === cache.comments.size);
-        let inbox = feedMerger(completeInbox && !progress.rebuildInbox ? cache.comments : null);
-        if (works.size) {
+        async function scanFeed(section, scan) {
+            const isInbox = section === 'inbox';
             for (let attempt = 0; ; attempt++) {
                 try {
-                    await scanPages('inbox', 20, 45, doc => readComments(doc, username),
-                        inbox.add, completeInbox && !progress.rebuildInbox ? inbox.reuseTail : null);
-                    break;
+                    await scan();
+                    return;
                 } catch (error) {
-                    if (error.name !== 'InboxChanged') throw error;
-                    // Invalidate only inbox checkpoints. A second inconsistency
-                    // pauses the update and leaves the last complete report intact.
-                    progress.rebuildInbox = true;
-                    revision = await commitScan(db, revision, (state, pages) => {
-                        pages.delete(IDBKeyRange.bound(['inbox', 1], ['inbox', Number.MAX_SAFE_INTEGER]));
+                    if (error.name !== (isInbox ? 'InboxChanged' : 'HistoryChanged')) throw error;
+                    // Only invalidate the affected section, even on a second failure.
+                    progress[isInbox ? 'rebuildInbox' : 'rebuildHistory'] = true;
+                    await persist((state, pages) => {
+                        pages.delete(IDBKeyRange.bound([section, 1], [section, Number.MAX_SAFE_INTEGER]));
                         state.put(progress, 'progress');
                     });
                     if (attempt) throw error;
                     for (const key of savedPages.keys()) {
-                        if (JSON.parse(key)[0] === 'inbox') savedPages.delete(key);
+                        if (JSON.parse(key)[0] === section) savedPages.delete(key);
                     }
-                    inbox = feedMerger(null);
                 }
             }
         }
-        const history = feedMerger(compatible && !progress.rebuildHistory ? cache.readings : null);
-        const identities = readingIdentities(savedCache, priorVisits);
-        function consumeReading(row) {
-            identities.track(row);
-            history.add(identities.resolve(row));
-        }
-        await scanPages('readings', 45, 98, readHistory, consumeReading, history.reuseTail,
-            async (pageSize, total) => {
-                // Stop at the overlap without fetching unchanged middle or last pages.
-                if (pageSize && Math.ceil(history.items.size / pageSize) === total) return;
-                // Don't commit a suspect merge. Resuming must fetch the remaining history
-                // instead of repeatedly stopping at the same eight matching records.
-                progress.rebuildHistory = true;
-                progress.label = 'Reading history changed';
-                progress.savedAt = Date.now();
-                await commitScan(db, revision, state => state.put(progress, 'progress'));
-                const error = new Error('Reading history changed. Showing the saved report. Use Full check or resume the scan to verify history.');
-                error.name = 'HistoryMismatch';
-                throw error;
+        let inbox = feedMerger(null);
+        if (works.size) {
+            await scanFeed('inbox', async () => {
+                issues.cachedComments = issues.skippedComments = 0;
+                const reuse = completeInbox && !progress.rebuildInbox;
+                inbox = feedMerger(reuse ? cache.comments : null);
+                await scanPages('inbox', 20, 45, doc => readComments(doc, username, savedCache?.comments),
+                    inbox.add, reuse ? inbox.reuseTail : null);
             });
+        }
+        let history, identities;
+        await scanFeed('readings', async () => {
+            history = feedMerger(compatible && !progress.rebuildHistory ? cache.readings : null);
+            identities = readingIdentities(savedCache, priorVisits);
+            function consumeReading(row) {
+                identities.track(row);
+                history.add(identities.resolve(row));
+            }
+            await scanPages('readings', 45, 98, readHistory, consumeReading, history.reuseTail,
+                async (pageSize, total) => {
+                    // Stop at the overlap without fetching unchanged middle or last pages.
+                    if (pageSize && Math.ceil(history.items.size / pageSize) === total) return;
+                    // Don't commit a suspect merge. Resuming must fetch the remaining history
+                    // instead of repeatedly stopping at the same eight matching records.
+                    progress.rebuildHistory = true;
+                    progress.label = 'Reading history changed';
+                    progress.savedAt = Date.now();
+                    await persist(state => state.put(progress, 'progress'));
+                    const error = new Error('Reading history changed. Showing the saved report. Use Full check or resume the scan to verify history.');
+                    error.name = 'HistoryMismatch';
+                    throw error;
+                });
+        });
 
         // Even an explicit full check must retain earlier annual baselines.
         const readings = historyDisabled && savedCache?.format === SCAN_FORMAT
@@ -2531,8 +2598,9 @@
             savedAt: Date.now(),
             pageCounts,
             works,
-            inboxComplete: true,
-            inboxVerified: true,
+            issues,
+            inboxComplete: !issues.cachedComments && !issues.skippedComments,
+            inboxVerified: !issues.cachedComments && !issues.skippedComments,
             inboxTotal,
             historyDisabled,
             comments: inbox.items,
@@ -2540,12 +2608,13 @@
         };
         snapshot.readingCutoffs = readingCutoffs(savedCache, snapshot.readings, snapshot.readingArchive, snapshot.year);
         assertAccount(username);
-        await commitScan(db, revision, (state, pages) => {
-            state.put(snapshot, 'cache');
+        await persist((state, pages) => {
+            pages.clear();
             state.delete('progress');
             state.delete('priorVisits');
-            pages.clear();
-        });
+            state.put(snapshot, 'cache');
+        }, true);
+        if (memoryOnly) snapshot.unsaved = true;
         return snapshot;
     }
 
@@ -2569,7 +2638,8 @@
         }[section];
         const count = section === 'inbox' && heading.match(/My Inbox\s*\(\s*([\d,]+)\s+comments?\b/i);
         const inboxTotal = count ? Number(count[1].replace(/,/g, '')) : null;
-        const items = parse(doc, page);
+        const parsed = parse(doc, page);
+        const items = section === 'inbox' ? parsed.items : parsed;
         if (doc.querySelector('#main .error, .flash.error') ||
             total < page || (current && parseInt(current.textContent, 10) !== page) ||
             (!rows.length && !(empty && page === 1 && total === 1)) ||
@@ -2578,7 +2648,9 @@
         }
         // Include even the IDs of replies that are excluded from report totals.
         const inboxIds = section === 'inbox' ? Array.from(rows, inboxRowId).filter(Boolean) : undefined;
-        return { total, items, rowCount: rows.length, inboxTotal, inboxIds, format: SCAN_FORMAT };
+        const result = { total, items, rowCount: rows.length, inboxTotal, inboxIds, format: SCAN_FORMAT };
+        if (parsed.cached || parsed.skipped) result.partial = { cached: parsed.cached, skipped: parsed.skipped };
+        return result;
     }
 
     function readListings(doc) {
@@ -2593,7 +2665,13 @@
                 date, stats, link.textContent, item.querySelector('.tags')?.textContent,
                 item.querySelector('.fandoms')?.textContent
             ]) : null;
-            listings.push({ id, signature });
+            const workUrl = location.origin + '/works/' + id;
+            // Use list statistics only when there is an explicit publication date.
+            // The ordinary p.datetime can be a much later chapter update.
+            const detail = item.querySelector('dd.published') && item.querySelector('dd.words')
+                ? readWork(item, workUrl) : null;
+            const fallback = { ...detail, workUrl, title: link.textContent.trim() };
+            listings.push({ id, signature, fallback });
         }
         return listings;
     }
@@ -2604,16 +2682,15 @@
         const pubDateStr = publishedEl?.textContent?.trim() || '';
 
         // Get status/updated date
-        const statusEl = doc.querySelector('dd.status');
+        const statusEl = doc.querySelector('dd.status') ||
+            (doc.matches?.('li.work.blurb') && doc.querySelector('p.datetime'));
         const statusDateStr = statusEl?.textContent?.trim() || pubDateStr;
 
         // Extract years
         const pubYear = extractYear(pubDateStr);
         const statusYear = extractYear(statusDateStr) || pubYear;
 
-        if (!pubYear) {
-            throw new Error('Missing publication date for ' + workUrl + '. Check access and retry.');
-        }
+        if (!pubYear) return null;
 
         // Get work title
         const titleEl = doc.querySelector('h2.title');
@@ -2631,9 +2708,9 @@
         const hits = parseInt(hitsEl?.textContent?.replace(/,/g, '') || '0', 10);
 
         // Get tags from the work page (more reliable)
-        const fandoms = Array.from(doc.querySelectorAll('dd.fandom a.tag')).map(a => a.textContent?.trim());
-        const relationships = Array.from(doc.querySelectorAll('dd.relationship a.tag')).map(a => a.textContent?.trim());
-        const freeformTags = Array.from(doc.querySelectorAll('dd.freeform a.tag'))
+        const fandoms = Array.from(doc.querySelectorAll('dd.fandom a.tag, h5.fandoms a.tag')).map(a => a.textContent?.trim());
+        const relationships = Array.from(doc.querySelectorAll('dd.relationship a.tag, li.relationships a.tag')).map(a => a.textContent?.trim());
+        const freeformTags = Array.from(doc.querySelectorAll('dd.freeform a.tag, li.freeforms a.tag'))
             .map(a => a.textContent?.trim())
             .filter(tag => !ARCHIVE_WARNINGS.includes(tag));
 
@@ -2754,7 +2831,8 @@
     // Inbox timestamps may be exact, or rounded phrases such as "about a month ago".
     function commentYear(stamp, now = new Date()) {
         if (!stamp) return null;
-        const text = stamp.textContent.trim();
+        // A translator may rewrite the relative label while leaving its timestamp intact.
+        const text = stamp.textContent.trim().replace(/(\d+)\s*天前/g, '$1 days ago');
         for (const value of [stamp.getAttribute('datetime'), stamp.querySelector('time')?.dateTime,
             stamp.title, text]) {
             if (/\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b/i.test(value || '')) continue;
@@ -2785,13 +2863,24 @@
             || item.querySelector('a[href*="/comments/"]')?.getAttribute('href').match(/\/comments\/(\d+)/)?.[1];
     }
 
-    function readComments(doc, myUsername) {
-        const comments = [];
+    function readComments(doc, myUsername, previous) {
+        const items = [];
+        let cached = 0, skipped = 0;
+        function recover(id, workId) {
+            const prior = id && previous?.get(id);
+            if (prior?.year && (!workId || workId === prior.workId)) {
+                items.push(prior);
+                cached++;
+            } else {
+                skipped++;
+            }
+        }
         for (const item of doc.querySelectorAll('#main li.comment, #main #inbox-form li[role="article"], #main li[id^="feedback_comment_"]')) {
             const heading = item.querySelector('h4.heading');
             if (!heading) {
                 if (item.querySelector('.message')) continue; // hidden for review
-                throw new Error('Unrecognized inbox entry. Check the inbox and retry.');
+                recover(inboxRowId(item));
+                continue;
             }
             const workLink = heading.querySelector('a[href*="/works/"]');
             const workId = workLink?.getAttribute('href').match(/\/works\/(\d+)/)?.[1];
@@ -2801,11 +2890,14 @@
             if (login?.toLowerCase() === myUsername.toLowerCase()) continue;
             const year = commentYear(item.querySelector('.posted.datetime, .datetime, time[datetime]'));
             const id = inboxRowId(item);
-            if (!year || !id) throw new Error('Unrecognized inbox comment. Check the inbox and retry.');
+            if (!year || !id) {
+                recover(id, workId);
+                continue;
+            }
             // Count guests in the total without conflating anonymous identities in rankings.
-            comments.push({ id, workId, year, commenterName: author?.textContent.trim() || null });
+            items.push({ id, workId, year, commenterName: author?.textContent.trim() || null });
         }
-        return comments;
+        return { items, cached, skipped };
     }
 
     function isMatureReading(item) {
@@ -2880,6 +2972,21 @@
 
     // ==================== MAIN SCAN ====================
 
+    function showNotes(snapshot) {
+        const notes = document.getElementById('journey-notes');
+        if (!notes) return;
+        const counts = snapshot?.issues || {};
+        const parts = [];
+        if (counts.cachedWorks) parts.push('Works from cache ' + counts.cachedWorks);
+        if (counts.listedWorks) parts.push('Works from list only ' + counts.listedWorks);
+        if (counts.skippedWorks) parts.push('Works without dates excluded from writing totals ' + counts.skippedWorks);
+        if (counts.cachedComments) parts.push('Comments from cache ' + counts.cachedComments);
+        if (counts.skippedComments) parts.push('Comments skipped ' + counts.skippedComments);
+        if (parts.length) parts.push('Refresh to retry');
+        if (snapshot?.unsaved) parts.unshift('Storage full. Report not saved. Export before freeing space and refreshing.');
+        notes.textContent = parts.join(' · ');
+    }
+
     function displaySnapshot(snapshot, username) {
         const wrapper = document.getElementById('journey-wrapper');
         const overlay = document.getElementById('journey-overlay');
@@ -2889,7 +2996,9 @@
 
         yearlyStats = {};
         allWorksDebug = [];
-        for (const work of snapshot.works.values()) addCreatorWork(work);
+        for (const work of snapshot.works.values()) {
+            if (work.pubYear) addCreatorWork(work);
+        }
         if (snapshot.works.size) {
             for (const { workId, year, commenterName } of snapshot.comments.values()) {
                 if (!snapshot.works.has(workId)) continue;
@@ -2914,6 +3023,7 @@
         renderResults();
         completedUser = username;
         displayedAt = snapshot.savedAt;
+        showNotes(snapshot);
 
         // Retain the reader's place when the background update finishes.
         if (selected && yearlyStats[selected]) {
@@ -2950,6 +3060,13 @@
             return;
         }
         function clearReport() {
+            showNotes(null);
+            yearlyStats = {};
+            allWorksDebug = [];
+            if (CONFIG.DEBUG_MODE) {
+                window.ao3JourneyData = yearlyStats;
+                window.ao3WorksDebug = allWorksDebug;
+            }
             completedUser = null;
             hasConfirmedAnnualReport = false;
             status.textContent = '';
@@ -3003,7 +3120,7 @@
             displaySnapshot(snapshot, username);
             status.textContent = snapshot.historyDisabled
                 ? 'History is turned off. Only creator data is shown. Enable History in Preferences to include reading.'
-                : 'Updated · ' + savedTime(snapshot);
+                : snapshot.unsaved ? 'Temporary report' : 'Updated · ' + savedTime(snapshot);
         } catch (error) {
             console.error('[AO3 Journey] Scan paused:', error);
             if (error.name === 'AccountChanged') {
@@ -3898,10 +4015,23 @@
         wrapper.setAttribute('aria-busy', 'true');
         wrapper.setAttribute('inert', '');
         button.disabled = true;
+        let timer;
+        let finished = false;
+        const deadline = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                const error = new Error('Export timed out. Retry or save a screenshot.');
+                error.name = 'ExportTimeout';
+                reject(error);
+            }, CONFIG.EXPORT_TIMEOUT);
+        });
         return {
+            wait: operation => Promise.race([operation, deadline]),
             element, year, page, type: annual ? 'annual-report' : 'year-view',
             basename: `AO3-Journey-${year}-${kind}`,
             finish() {
+                if (finished) return;
+                finished = true;
+                clearTimeout(timer);
                 for (const event of events) wrapper.removeEventListener(event, block, true);
                 wrapper.removeAttribute('inert');
                 wrapper.removeAttribute('aria-busy');
@@ -3933,9 +4063,9 @@
     /**
      * Download canvas as image file
      */
-    async function downloadCanvas(canvas, filename) {
+    async function downloadCanvas(canvas, filename, target) {
         const mime = EXPORT_CONFIG.format === 'jpeg' ? 'image/jpeg' : 'image/png';
-        const blob = await new Promise(resolve => canvas.toBlob(resolve, mime, EXPORT_CONFIG.quality));
+        const blob = await target.wait(new Promise(resolve => canvas.toBlob(resolve, mime, EXPORT_CONFIG.quality)));
         if (!blob) throw new Error('Failed to create image blob');
         const link = document.createElement('a');
         const url = URL.createObjectURL(blob);
@@ -4329,12 +4459,12 @@
         const target = beginExport(exportBtn);
         if (!target) return;
         try {
-            await loadHtml2Canvas();
+            await target.wait(loadHtml2Canvas());
             debugLog('Export target:', target.type, target.element);
             
             // Ensure fonts are loaded before capturing
             if (document.fonts && document.fonts.ready) {
-                await document.fonts.ready;
+                await target.wait(document.fonts.ready);
             }
             
             const isAnnualReport = target.type === 'annual-report';
@@ -4344,7 +4474,7 @@
             // Capture with html2canvas (cream for annual report, ivory for others)
             const bgColor = isAnnualReport ? THEME.cream : THEME.paper;
             const exportScale = isAnnualReport ? EXPORT_CONFIG.scale : (EXPORT_CONFIG.yearView.scale || 3);
-            const canvas = await window.html2canvas(target.element, {
+            const canvas = await target.wait(window.html2canvas(target.element, {
                 backgroundColor: bgColor,
                 scale: exportScale, // Higher scale for year view for sharper export
                 width: width,
@@ -4483,7 +4613,7 @@
                     fitAnnualExport(clonedDoc);
                     debugLog('Cloned document prepared for export');
                 }
-            });
+            }));
             
             if (!canvas || canvas.width === 0 || canvas.height === 0) {
                 throw new Error('Canvas is empty - capture failed');
@@ -4495,8 +4625,13 @@
             addWatermark(canvas, getLoggedInUsername());
                 
             const ext = EXPORT_CONFIG.format === 'jpeg' ? 'jpg' : 'png';
-            await downloadCanvas(canvas, target.basename + '.' + ext);
+            await downloadCanvas(canvas, target.basename + '.' + ext, target);
         } catch (err) {
+            if (err.name === 'ExportTimeout') {
+                const status = document.getElementById('journey-sync');
+                if (status) status.textContent = err.message;
+                return;
+            }
             console.error('[AO3 Journey] Export failed:', err);
             alert('Export failed: ' + err.message);
         } finally {
@@ -4626,6 +4761,7 @@
                         <button id="close-journey">✕ Close</button>
                     </div>
                     <div><span id="journey-sync" role="status"></span><span id="journey-sync-step"></span> <button type="button" id="journey-recheck" hidden>Full check</button></div>
+                    <div id="journey-notes" role="status"></div>
                     <div id="annual-report-banner"></div>
                     <div id="year-tabs"></div>
                 </div>
