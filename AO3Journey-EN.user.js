@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: English Edition
 // @namespace    http://tampermonkey.net/
-// @version      1.0.15
+// @version      1.0.16
 // @author       No21-lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -42,6 +42,8 @@
     const SCAN_FORMAT = 2; // Work-linked comments and strict AO3 rating data.
     const CONFIG = {
         REPORT_YEAR: 2026,
+        NETWORK_TIMEOUT: 30000,
+        STORAGE_TIMEOUT: 30000,
         REQUEST_DELAY: 1300, // Delay between requests (ms) to respect AO3's servers
         OVERLAP_COUNT: 8, // Consecutive matching entries before reusing older activity
         DEBUG_MODE: false, // Set to true to see detailed logs in console
@@ -1426,80 +1428,128 @@
 
     // ==================== UTILITIES ====================
 
-    /**
-     * Get the current logged-in username from the page
-     */
-    function getLoggedInUsername() {
-        // Method 1: Look for "Hi, username!" pattern in greeting (most reliable)
-        const greeting = document.getElementById('greeting');
-        if (greeting) {
-            const text = greeting.textContent || '';
-            const hiMatch = text.match(/Hi,\s*([A-Za-z0-9_-]+)/i);
-            if (hiMatch && hiMatch[1].length > 1 && hiMatch[1].length < 50) {
-                debugLog('Found username via Hi greeting:', hiMatch[1]);
-                return hiMatch[1];
-            }
+    // Only trust the signed-in menu, never a byline or a work's navigation.
+    function getLoggedInUsername(doc = document) {
+        const greeting = doc.getElementById('greeting');
+        if (!greeting || greeting.querySelector('form#new_user')) return null;
+        const links = greeting.querySelectorAll('a[href]');
+        for (const link of links) {
+            try {
+                const url = new URL(link.getAttribute('href'), location.origin);
+                const match = url.pathname.match(/^\/users\/([\w-]+)\/?$/);
+                if (url.origin === location.origin && match) return match[1];
+            } catch (_) { /* Ignore malformed links added by extensions. */ }
         }
-        
-        // Method 2: Search header area only for "Hi, username" pattern (optimized fallback)
-        const headerArea = document.querySelector('header, #header, .header, nav, .navigation');
-        if (headerArea) {
-            const text = headerArea.textContent || '';
-            const match = text.match(/Hi,\s*([A-Za-z0-9_-]+)/i);
-            if (match && match[1].length > 1 && match[1].length < 50) {
-                debugLog('Found username via header search:', match[1]);
-                return match[1];
-            }
-        }
-        
-        // Method 3: Try selectors for user links
-        const selectors = [
-            '#greeting .user a[href^="/users/"]',
-            '#greeting a[href^="/users/"]',
-            'a.user[href^="/users/"]',
-            '.navigation a[href^="/users/"]',
-            '#header a[href*="/users/"][href*="/pseuds/"]'
-        ];
-        
-        for (const selector of selectors) {
-            const userMenu = document.querySelector(selector);
-            if (userMenu) {
-                const href = userMenu.getAttribute('href');
-                const match = href.match(/\/users\/([^/]+)/);
-                if (match) {
-                    debugLog('Found username via selector:', selector, '→', match[1]);
-                    return decodeURIComponent(match[1]);
-                }
-            }
-        }
-        
-        debugLog('⚠️ Could not find username. Available links:', 
-            Array.from(document.querySelectorAll('a[href*="/users/"]')).slice(0, 5).map(a => a.href));
-        return null;
+        // Legacy plain-text greetings only. Never prefer translated text over a link.
+        return links.length ? null : greeting.textContent.trim().match(/^Hi,\s*([\w-]+)!$/i)?.[1] || null;
     }
 
-    /**
-     * Sleep for a specified duration
-     */
+    function assertAccount(username, doc = document) {
+        const account = getLoggedInUsername(doc);
+        if (doc !== document && !account && !doc.querySelector('form#new_user')) {
+            throw new Error('AO3 did not return a signed-in page. Check your login or verification prompts.');
+        }
+        if (account !== username) {
+            const error = new Error('Cannot confirm your account. Check your login, pause page translation and reload.');
+            error.name = 'AccountChanged';
+            throw error;
+        }
+    }
+
     function sleep(ms) {
         return new Promise(resolve => setTimeout(resolve, ms));
     }
 
-    /**
-     * Fetch a page and parse it as HTML
-     */
+    // The deadline covers both headers and body. Even a wrapper that ignores
+    // AbortSignal cannot keep the scan locked or feed a late response into it.
     async function fetchPage(url, recheck) {
-        const response = await fetch(url, {
-            credentials: 'include',
-            cache: recheck ? 'no-store' : 'default',
-            headers: { 'Accept': 'text/html' }
+        const controller = new AbortController();
+        let timer;
+        const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                reject(new TypeError('Request timed out'));
+                controller.abort();
+            }, CONFIG.NETWORK_TIMEOUT);
         });
-        if (!response.ok) {
-            throw new Error(`Failed to fetch ${url}: ${response.status}`);
+        try {
+            const response = await Promise.race([fetch(url, {
+                credentials: 'include', mode: 'same-origin',
+                cache: recheck ? 'no-store' : 'default',
+                headers: { 'Accept': 'text/html' },
+                signal: controller.signal
+            }), timeout]);
+            if (!response.ok) {
+                const error = new Error('AO3 request failed. Try again later (HTTP ' + response.status + ')');
+                error.status = response.status;
+                error.retryAfter = response.headers?.get('Retry-After');
+                throw error;
+            }
+            const text = await Promise.race([response.text(), timeout]);
+            return { doc: new DOMParser().parseFromString(text, 'text/html'), responseUrl: response.url };
+        } finally {
+            clearTimeout(timer);
         }
-        const text = await response.text();
-        const parser = new DOMParser();
-        return { doc: parser.parseFromString(text, 'text/html'), responseUrl: response.url };
+    }
+
+    // Keep the server's cooldown across a close/reopen and across tabs.
+    const cooldownKey = 'ao3-journey-retry-at';
+    let retryAt = 0;
+    function cooldownUntil() {
+        try {
+            const stored = Number(localStorage.getItem(cooldownKey));
+            if (Number.isFinite(stored) && stored <= 8640000000000000) retryAt = Math.max(retryAt, stored);
+        } catch (_) { /* Storage may be disabled. */ }
+        return retryAt;
+    }
+
+    function recordLimit(header, attempt) {
+        const now = Date.now();
+        const until = /^\d+$/.test(header || '') ? now + Number(header) * 1000 : Date.parse(header || '');
+        const fallback = now + 60000 * (2 ** attempt);
+        retryAt = Math.max(cooldownUntil(), until > now && until <= 8640000000000000 ? until : fallback);
+        try { localStorage.setItem(cooldownKey, String(retryAt)); } catch (_) { /* In-memory fallback. */ }
+    }
+
+    async function fetchWithRetry(url, recheck, username, reportWait) {
+        reportWait('');
+        let backoffUntil = 0;
+        for (let attempt = 0; ; attempt++) {
+            const start = Date.now();
+            let waiting = false;
+            for (;;) {
+                const limit = cooldownUntil();
+                const now = Date.now();
+                const wait = Math.max(limit, backoffUntil, lastRequest + CONFIG.REQUEST_DELAY) - now;
+                if (wait <= 0) break;
+                if (limit > now || backoffUntil > now) {
+                    if (limit - start > 300000) throw limitError();
+                    waiting = true;
+                    const reason = limit > now ? 'AO3 rate limit (429)' : 'Network unavailable';
+                    reportWait(reason + ' · ' + Math.ceil(wait / 1000) + 's until retry');
+                }
+                await sleep(Math.min(wait, 1000));
+            }
+            if (waiting) reportWait('');
+            assertAccount(username);
+            lastRequest = Date.now();
+            try {
+                return await fetchPage(url, recheck || attempt > 0);
+            } catch (error) {
+                if (error.status === 429) {
+                    recordLimit(error.retryAfter, attempt);
+                    if (attempt >= 2) throw limitError();
+                } else if (error instanceof TypeError || error.name === 'AbortError') {
+                    if (attempt >= 1) throw new Error('Network timeout or connection interrupted. Check your connection and retry.');
+                    backoffUntil = Date.now() + 3000;
+                } else {
+                    throw error;
+                }
+            }
+        }
+    }
+
+    function limitError() {
+        return new Error('AO3 rate limit (429). Retry after ' + new Date(retryAt).toLocaleString());
     }
 
     /**
@@ -1742,35 +1792,70 @@
 
     // The completed cache stays intact until every new page has been processed.
     // Store each response separately so a long scan never rewrites its entire history.
-    function openScanDatabase(username) {
+    // Bound each database operation, not the entire scan. Abort stalled writes
+    // and close any connection delivered after a blocked or timed-out open.
+    function storageOperation(start) {
         return new Promise((resolve, reject) => {
+            let settled = false;
+            let tx;
+            function finish(callback, value) {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                callback(value);
+            }
+            const timer = setTimeout(() => {
+                finish(reject, new Error('Storage timed out. Close other AO3 tabs and reload without clearing saved data.'));
+                try { tx?.abort(); } catch (_) { /* Already finished. */ }
+            }, CONFIG.STORAGE_TIMEOUT);
+            try {
+                tx = start(value => finish(resolve, value), error => finish(reject, error ||
+                    new Error('Saved progress unavailable. Reload and retry.')), () => settled);
+            } catch (error) {
+                finish(reject, error);
+            }
+        });
+    }
+
+    function openScanDatabase(username) {
+        return storageOperation((resolve, reject, settled) => {
             const request = indexedDB.open('ao3-journey-v1-' + username, 1);
+            request.onblocked = () => reject(new Error('Storage blocked. Close other AO3 tabs and reload.'));
             request.onupgradeneeded = () => {
+                if (settled()) return request.transaction.abort();
                 request.result.createObjectStore('state');
                 request.result.createObjectStore('pages');
             };
-            request.onsuccess = () => resolve(request.result);
+            request.onsuccess = () => {
+                const db = request.result;
+                if (settled()) return db.close();
+                db.onversionchange = () => db.close();
+                resolve(db);
+            };
             request.onerror = () => reject(request.error);
         });
     }
 
     function readState(db, key) {
-        return new Promise((resolve, reject) => {
-            const request = db.transaction('state').objectStore('state').get(key);
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = () => reject(request.error);
+        return storageOperation((resolve, reject) => {
+            const tx = db.transaction('state');
+            const request = tx.objectStore('state').get(key);
+            tx.oncomplete = () => resolve(request.result);
+            tx.onabort = () => reject(tx.error);
+            return tx;
         });
     }
 
     // Compare revisions inside the same transaction as the write. A stale tab
     // must never replace a newer checkpoint or clear someone else's scan.
     function commitScan(db, revision, write) {
-        return new Promise((resolve, reject) => {
+        return storageOperation((resolve, reject, settled) => {
             const tx = db.transaction(['state', 'pages'], 'readwrite');
             const state = tx.objectStore('state');
             const check = state.get('revision');
             let error;
             check.onsuccess = () => {
+                if (settled()) return;
                 if ((check.result || 0) !== revision) {
                     error = new Error('Another tab updated this scan. Reopen Journey to continue.');
                     tx.abort();
@@ -1786,6 +1871,7 @@
             };
             tx.oncomplete = () => resolve(revision + 1);
             tx.onabort = () => reject(error || tx.error);
+            return tx;
         });
     }
 
@@ -1796,13 +1882,14 @@
         const batchSize = 64;
         let range;
         while (true) {
-            const batch = await new Promise((resolve, reject) => {
+            const batch = await storageOperation((resolve, reject) => {
                 const tx = db.transaction('pages');
                 const pages = tx.objectStore('pages');
                 const keys = pages.getAllKeys(range, batchSize);
                 const values = pages.getAll(range, batchSize);
                 tx.oncomplete = () => resolve({ keys: keys.result, values: values.result });
                 tx.onabort = () => reject(tx.error);
+                return tx;
             });
             batch.keys.forEach((key, index) => saved.set(JSON.stringify(key), batch.values[index]));
             if (batch.keys.length < batchSize) return saved;
@@ -2174,20 +2261,17 @@
         }
 
         async function request(label, percent, url, parse, recheck = false) {
-            if (completedUser) {
-                document.getElementById('journey-sync-step').textContent = label + ' · ' + scanNotice;
+            function reportWait(message) {
+                const step = document.getElementById('journey-sync-step');
+                if (completedUser && step) step.textContent = label + ' · ' + (message || scanNotice);
+                updateProgress(label, message || 'Progress saves automatically. ' + scanNotice, percent);
             }
-            updateProgress(label, 'Progress saves automatically. ' + scanNotice, percent);
-            const wait = CONFIG.REQUEST_DELAY - (Date.now() - lastRequest);
-            if (wait > 0) await sleep(wait);
-            lastRequest = Date.now();
-            const { doc, responseUrl } = await fetchPage(url, recheck);
-            const greeting = doc.querySelector('#greeting')?.textContent.match(/Hi,\s*([\w-]+)/i);
-            const loggedOut = !greeting && doc.querySelector('form#new_user');
-            if (loggedOut || (greeting && greeting[1] !== username) || !doc.querySelector('#main')) {
-                throw new Error('Check your AO3 login and try again.');
+            const { doc, responseUrl } = await fetchWithRetry(url, recheck, username, reportWait);
+            assertAccount(username);
+            assertAccount(username, doc);
+            if (!doc.querySelector('#main')) {
+                throw new Error('Incomplete AO3 page. Check for a login or verification prompt.');
             }
-
             return parse(doc, responseUrl);
         }
 
@@ -2455,6 +2539,7 @@
             ...buildReadingArchive(username, savedCache, readings, priorVisits, identities)
         };
         snapshot.readingCutoffs = readingCutoffs(savedCache, snapshot.readings, snapshot.readingArchive, snapshot.year);
+        assertAccount(username);
         await commitScan(db, revision, (state, pages) => {
             state.put(snapshot, 'cache');
             state.delete('progress');
@@ -2844,37 +2929,57 @@
         return snapshot.savedAt ? new Date(snapshot.savedAt).toLocaleString() : '';
     }
 
+    async function waitForExport(button) {
+        const until = Date.now() + 60000;
+        while (button.disabled) {
+            if (Date.now() >= until) throw new Error('Export timed out. Reload the page and retry.');
+            await sleep(100);
+        }
+    }
+
     async function startScan(forceFullScan = false) {
         if (isScanning) return;
-        isScanning = true;
         const refreshBtn = document.getElementById('refresh-journey');
         const exportBtn = document.getElementById('export-journey');
         const status = document.getElementById('journey-sync');
-        const step = document.getElementById('journey-sync-step');
-        step.textContent = '';
-        refreshBtn.disabled = true;
+        let step = document.getElementById('journey-sync-step');
         const recheck = document.getElementById('journey-recheck');
-        recheck.hidden = true;
+        const conflict = 'Report interface changed. Enable one copy, pause translation and reload.';
+        if (!refreshBtn || !exportBtn || !status || !recheck || !document.getElementById('progress-status')) {
+            alert(conflict);
+            return;
+        }
+        function clearReport() {
+            completedUser = null;
+            hasConfirmedAnnualReport = false;
+            status.textContent = '';
+            document.getElementById('journey-header').classList.remove('hidden');
+            document.getElementById('journey-wrapper').classList.remove('year-selected', 'annual-report-active');
+            document.getElementById('year-tabs').textContent = '';
+            document.getElementById('annual-report-banner').textContent = '';
+            document.getElementById('year-content').textContent = '';
+            document.getElementById('results-view').style.display = 'none';
+            document.getElementById('progress-view').style.display = 'block';
+            exportBtn.classList.remove('visible');
+            refreshBtn.classList.remove('visible');
+        }
+
+        isScanning = true;
         let db;
         try {
+            if (!step) {
+                step = document.createElement('span');
+                step.id = 'journey-sync-step';
+                status.after(step);
+            }
+            step.textContent = '';
+            refreshBtn.disabled = true;
+            recheck.hidden = true;
             const username = getLoggedInUsername();
             document.getElementById('journey-title').textContent = username ? `${username}’s AO3 Journey` : 'AO3 Journey';
-            if (!username || completedUser !== username) {
-                completedUser = null;
-                hasConfirmedAnnualReport = false;
-                status.textContent = '';
-                document.getElementById('journey-header').classList.remove('hidden');
-                document.getElementById('journey-wrapper').classList.remove('year-selected', 'annual-report-active');
-                document.getElementById('year-tabs').textContent = '';
-                document.getElementById('annual-report-banner').textContent = '';
-                document.getElementById('year-content').textContent = '';
-                document.getElementById('results-view').style.display = 'none';
-                document.getElementById('progress-view').style.display = 'block';
-                exportBtn.classList.remove('visible');
-                refreshBtn.classList.remove('visible');
-            }
+            if (!username || completedUser !== username) clearReport();
             if (!username) {
-                updateProgress('Please log in to AO3 first', 'Sign in and reopen Journey.', 0);
+                updateProgress('Please log in to AO3 first', 'Sign in and reopen Journey. If already signed in, pause translation and reload.', 0);
                 return;
             }
             updateProgress('Preparing scan...', 'Checking saved progress', 0);
@@ -2882,7 +2987,8 @@
             const revision = (await readState(db, 'revision')) || 0;
             const cache = await readState(db, 'cache');
             if (cache?.format === SCAN_FORMAT && (!completedUser || cache.savedAt !== displayedAt)) {
-                while (exportBtn.disabled) await sleep(100);
+                await waitForExport(exportBtn);
+                assertAccount(username);
                 displaySnapshot(cache, username);
             }
             if (completedUser) {
@@ -2892,32 +2998,36 @@
 
             const snapshot = await runScan(db, username, forceFullScan, cache, revision);
             // Avoid replacing the report while html2canvas is cloning it.
-            while (exportBtn.disabled) await sleep(100);
-            if (getLoggedInUsername() !== username) throw new Error('AO3 account changed. Reopen Journey.');
+            await waitForExport(exportBtn);
+            assertAccount(username);
             displaySnapshot(snapshot, username);
             status.textContent = snapshot.historyDisabled
                 ? 'History is turned off. Only creator data is shown. Enable History in Preferences to include reading.'
                 : 'Updated · ' + savedTime(snapshot);
         } catch (error) {
             console.error('[AO3 Journey] Scan paused:', error);
-            if (error.name === 'HistoryMismatch') {
+            if (error.name === 'AccountChanged') {
+                clearReport();
+                document.getElementById('journey-title').textContent = 'AO3 Journey';
+            }
+            if (error.name === 'HistoryMismatch' && completedUser) {
                 status.textContent = error.message;
                 return;
             }
             const detail = error.name === 'QuotaExceededError'
                 ? 'Browser storage is full. Free space before retrying.'
-                : error.message;
+                : error instanceof TypeError ? conflict : String(error.message || conflict).replace(/https?:\/\/\S+/g, 'AO3');
             if (completedUser) {
-                status.textContent = 'Showing saved report · Update paused. Reopen to retry. ' + detail;
+                status.textContent = 'Showing saved report · Update paused. ' + detail;
             } else {
                 updateProgress('Scan paused · Close and reopen Journey to retry', detail);
             }
         } finally {
-            step.textContent = '';
-            db?.close();
+            isScanning = false;
             refreshBtn.disabled = false;
             recheck.hidden = !completedUser;
-            isScanning = false;
+            if (step) step.textContent = '';
+            db?.close();
         }
     }
 
@@ -4483,6 +4593,8 @@
     // ==================== UI CREATION ====================
 
     function createUI() {
+        // Multiple installed editions share one launcher and one set of IDs.
+        if (document.getElementById('journey-overlay') || document.getElementById('floating-journey-btn')) return;
         // Add styles
         const styleEl = document.createElement('style');
         styleEl.textContent = styles;
@@ -4490,12 +4602,16 @@
         
         // Create floating button
         const fab = document.createElement('button');
+        fab.setAttribute('translate', 'no');
+        fab.classList.add('notranslate');
         fab.id = 'floating-journey-btn';
         fab.textContent = '📖 My AO3 Journey';
         document.body.appendChild(fab);
         
         // Create overlay
         const overlay = document.createElement('div');
+        overlay.setAttribute('translate', 'no');
+        overlay.classList.add('notranslate');
         overlay.id = 'journey-overlay';
         overlay.innerHTML = `
             <div id="journey-wrapper">
@@ -4531,14 +4647,24 @@
             </div>
         `;
         document.body.appendChild(overlay);
+
+        // Translators may replace the launcher or insert a stale copy of the
+        // report. Restore the original with its event handlers before opening.
+        function showJourney() {
+            for (const copy of document.querySelectorAll('#journey-overlay')) {
+                if (copy !== overlay && copy.querySelector('#journey-wrapper')) copy.remove();
+            }
+            if (!overlay.isConnected) document.body.appendChild(overlay);
+            overlay.style.visibility = 'visible';
+            overlay.style.display = 'flex';
+            startScan();
+        }
         
         // Event handlers
-        fab.addEventListener('click', () => {
-            overlay.style.display = 'flex';
-            
-            startScan();
+        document.addEventListener('click', event => {
+            if (event.target.closest?.('#floating-journey-btn')) showJourney();
         });
-        
+
         document.getElementById('close-journey').addEventListener('click', () => {
             overlay.style.display = 'none';
         });

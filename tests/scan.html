@@ -61,18 +61,122 @@ async function run(script) {
         }
         return response;
     };
-    // Run the same IIFE, replacing only network delay and external assets, and exposing test hooks.
+    // Isolate test storage, shorten network delays, replace external assets and expose test hooks.
     const loader = document.createElement('script');
     loader.textContent = source.replace('REQUEST_DELAY: 1300', 'REQUEST_DELAY: 0')
+        .replace("'ao3-journey-retry-at'", JSON.stringify('ao3-test-limit-' + user))
         .replace("localStorage.getItem('ao3_journey_cache')", "window.legacyFixture")
         .replace('return new Date().getFullYear();', 'return window.mockYear;')
         .replace(/@import url.*fonts.googleapis.*;/g, '')
         .split('https://archiveofourown.org/images/ao3_logos/logo_42.png').join('data:,')
         .split('/images/ao3_logos/logo_42.png').join('data:,')
         .replace(/    \/\/ =+ INITIALIZATION =+/,
-            'window.fixture = { beginExport, buildReadingArchive, startScan, openScanDatabase, readState, commentYear, stats: () => yearlyStats };');
+            `window.fixture = {
+                beginExport, buildReadingArchive, startScan, openScanDatabase, readState, commentYear,
+                stats: () => yearlyStats, getLoggedInUsername, fetchWithRetry, fetchPage, storageOperation,
+                config: CONFIG, cooldownUntil, recordLimit, busy: () => isScanning,
+                resetLimit: () => { retryAt = 0; localStorage.removeItem(cooldownKey); }
+            };`);
     document.body.appendChild(loader);
     const api = window.fixture;
+    // Exercise extension interference, timeouts and throttling without AO3 traffic.
+    async function checkRecovery() {
+        const q = selector => document.querySelector(selector);
+        const translated = '<ul class="user navigation"><li><a href="' + location.origin +
+            '/users/' + user + '">Hi, TranslatedName!</a></li></ul>';
+        greeting.innerHTML = translated;
+        check(api.getLoggedInUsername() === user, 'translated greeting with absolute profile URL');
+        const workPage = new DOMParser().parseFromString(
+            '<ul class="navigation"><li><a class="user" href="/users/Other">Author</a></li></ul>', 'text/html');
+        check(!api.getLoggedInUsername(workPage), 'never use unrelated profile links');
+        const overlay = q('#journey-overlay');
+        const duplicate = document.createElement('script');
+        duplicate.textContent = loader.textContent;
+        document.body.appendChild(duplicate);
+        check(document.querySelectorAll('#journey-overlay').length === 1 &&
+            document.querySelectorAll('#floating-journey-btn').length === 1 &&
+            overlay.getAttribute('translate') === 'no' && overlay.classList.contains('notranslate'),
+            'one protected overlay after repeated injection');
+
+        const originalFetch = window.fetch;
+        const originalOpen = indexedDB.open;
+        const deadlines = { ...api.config };
+        const never = () => new Promise(() => {});
+        const endpoint = location.origin + '/users/' + user + '/works?page=1';
+        const fail = async (promise, expected) => {
+            try { await promise; } catch (error) {
+                check(expected.test(error.message), 'unexpected error ' + error.message);
+                return;
+            }
+            throw new Error('expected failure ' + expected);
+        };
+        try {
+            let requests = 0;
+            const notices = [];
+            const request = () => api.fetchWithRetry(endpoint, false, user, value => notices.push(value));
+            const limited = () => new Response('wait', { status: 429, headers: { 'Retry-After': '1' } });
+            window.fetch = async () => ++requests === 1 ? limited() : new Response('ok');
+            const start = Date.now();
+            await request();
+            check(requests === 2 && Date.now() - start >= 1000 && notices.some(s => s.includes('429')),
+                'wait for Retry-After before retrying');
+            requests = 0;
+            window.fetch = async () => { requests++; return limited(); };
+            await fail(request(), /429/);
+            check(requests === 3 && api.cooldownUntil() > Date.now(), 'bounded retries and cooldown');
+            api.resetLimit();
+            api.recordLimit(new Date(Date.now() + 600000).toUTCString(), 0);
+            await fail(request(), /429/);
+            check(requests === 3, 'long server cooldown pauses before sending');
+            api.resetLimit();
+            api.recordLimit(null, 0);
+            check(api.cooldownUntil() - Date.now() >= 59000, 'fallback without Retry-After');
+            api.resetLimit();
+
+            api.config.NETWORK_TIMEOUT = 60;
+            let signal;
+            window.fetch = (_, options) => { signal = options.signal; return never(); };
+            await fail(api.fetchPage(endpoint), /timed out/);
+            check(signal.aborted, 'abort hung request');
+            window.fetch = async () => ({ ok: true, text: never });
+            await fail(api.fetchPage(endpoint), /timed out/);
+            api.config.STORAGE_TIMEOUT = 60;
+            let pending, closed = false;
+            indexedDB.open = () => (pending = {});
+            const blocked = api.openScanDatabase(user);
+            pending.onblocked();
+            await fail(blocked, /blocked|占用/);
+            await fail(api.openScanDatabase(user), /timed out|超时/);
+            pending.result = { close() { closed = true; } };
+            pending.onsuccess();
+            check(closed, 'close late database connection');
+            let aborted = false;
+            await fail(api.storageOperation(() => ({ abort() { aborted = true; } })), /timed out|超时/);
+            check(aborted, 'abort stalled database transaction');
+
+            // A replaced launcher and a removed status node must not leave a permanent lock.
+            const launcher = q('#floating-journey-btn');
+            const replacement = launcher.cloneNode(true);
+            launcher.replaceWith(replacement);
+            const step = q('#journey-sync-step');
+            step.remove();
+            overlay.after(overlay.cloneNode(true));
+            replacement.click();
+            check(api.busy() && document.querySelectorAll('#journey-overlay').length === 1, 'launcher recovery');
+            for (let j = 0; api.busy() && j < 100; j++) await new Promise(resolve => setTimeout(resolve, 20));
+            check(!api.busy() && !q('#refresh-journey').disabled &&
+                /timed out|超时/.test(q('#progress-detail').textContent), 'startup timeout releases lock');
+            check(q('#journey-sync-step'), 'restore missing progress node');
+            q('#close-journey').click();
+        } finally {
+            window.fetch = originalFetch;
+            indexedDB.open = originalOpen;
+            api.resetLimit();
+            Object.assign(api.config, deadlines);
+            greeting.textContent = 'Hi, ' + user + '!';
+        }
+    }
+    await checkRecovery();
     const scan = async (force = false) => {
         calls = [];
         await api.startScan(force);
@@ -127,6 +231,25 @@ async function run(script) {
             creator.kudos + stats[2025].creator.kudos === 46, 'annual allocation');
         check(creator.comments === 2 && creator.commenters.Alias === 1 &&
             stats[2025].creator.comments === 1, 'inbox filtering');
+        // A limit after the works phase must leave a usable report and resumable checkpoint.
+        const beforeLimit = (await state('cache')).savedAt;
+        const serve = window.fetch;
+        let limitedCalls = 0;
+        window.fetch = async url => {
+            if (url.endsWith('/inbox?page=1')) {
+                limitedCalls++;
+                return new Response('wait', { status: 429, headers: { 'Retry-After': '600' } });
+            }
+            return serve(url);
+        };
+        await scan();
+        check(limitedCalls === 1 && (await state('cache')).savedAt === beforeLimit && await state('progress') &&
+            document.querySelector('#journey-sync').textContent.includes('429') &&
+            !document.querySelector('#journey-sync').textContent.includes(user), 'pause without replacing report or leaking URL');
+        window.fetch = serve;
+        api.resetLimit();
+        check((await scan())[2026].reader.fics === 10 && !(await state('progress')), 'resume after throttling');
+
         const jan = new Date(2026, 0, 2);
         const stamp = document.createElement('span');
         stamp.textContent = '3 days ago';
