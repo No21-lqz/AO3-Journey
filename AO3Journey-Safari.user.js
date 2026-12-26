@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.12
+// @version      1.0.13
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -110,7 +110,7 @@
     function applyAnnualReportExportStyles(clonedDoc, currentPageNum) {
         const cfg = EXPORT_CONFIG.annualReport;
         
-        // Fix container - fixed size 1242px × 1660px (at 2x scale), flex-start layout with auto-margin footer
+        // Start at 1242 × 1660. fitAnnualExport handles longer reports.
         const container = clonedDoc.querySelector('.annual-report-container');
         if (container) {
             container.style.cssText = `
@@ -130,43 +130,8 @@
                 box-sizing: border-box !important;
                 position: relative !important;
             `;
-            
-            // FIRST: Mark the correct page as export-active BEFORE cloning footer
-            clonedDoc.querySelectorAll('.report-page').forEach(page => {
-                if (page.dataset.page === currentPageNum) {
-                    page.classList.add('export-active');
-                } else {
-                    page.classList.remove('export-active');
-                }
-            });
-            
-            // Hide all footers inside report-pages
-            clonedDoc.querySelectorAll('.report-page .report-footer').forEach(f => {
-                f.style.cssText = 'display: none !important;';
-            });
-            
-            // NOW clone footer from the correctly marked active page
-            const activePage = clonedDoc.querySelector('.report-page.export-active');
-            const footer = activePage ? activePage.querySelector('.report-footer') : 
-                          clonedDoc.querySelector('.report-footer');
-            
-            if (footer) {
-                const footerClone = footer.cloneNode(true);
-                container.appendChild(footerClone);
-                footerClone.style.cssText = `
-                    display: block !important;
-                    flex-shrink: 0 !important;
-                    width: 100% !important;
-                    text-align: center !important;
-                    padding: 0 !important;
-                    margin-top: auto !important;
-                    margin-bottom: 0 !important;
-                    margin-left: 0 !important;
-                    margin-right: 0 !important;
-                `;
-            }
         }
-        
+
         // Fix wrapper
         const wrapper = clonedDoc.querySelector('.annual-report-wrapper');
         if (wrapper) {
@@ -338,21 +303,6 @@
                 font-size: ${cfg.font.number} !important;
                 font-weight: 700 !important;
                 color: ${cfg.colors.accent} !important;
-            `;
-        });
-        
-        // Fix footer (the cloned one at container level) - margin-top: auto pushes to bottom
-        clonedDoc.querySelectorAll('.annual-report-container > .report-footer').forEach(el => {
-            el.style.cssText = `
-                display: block !important;
-                flex-shrink: 0 !important;
-                width: 100% !important;
-                text-align: center !important;
-                padding: 0 !important;
-                margin-top: auto !important;
-                margin-bottom: 0 !important;
-                margin-left: 0 !important;
-                margin-right: 0 !important;
             `;
         });
         
@@ -1218,10 +1168,10 @@
             flex-shrink: 0;
         }
         
+        /* Keep the scroll extent stable when the hint fades at the bottom. */
         .swipe-hint.hidden {
             opacity: 0;
-            height: 0;
-            padding: 0;
+            pointer-events: none;
         }
         
         /* Page title label */
@@ -1418,9 +1368,10 @@
             margin: 14px 0;
         }
         
+        /* The track is as tall as its longest page. Keep one footer below it. */
         .report-footer {
             text-align: center;
-            margin-top: 20px;
+            margin: 0 10px;
             padding: 15px 20px 20px 20px;
             position: relative;
             z-index: 1;
@@ -1746,7 +1697,7 @@
                 width: 8px !important;
                 height: 8px !important;
             }
-            .swipe-hint:not(.hidden) {
+            .swipe-hint {
                 font-size: 10px !important;
                 padding: 3px 0 !important;
             }
@@ -1864,11 +1815,6 @@
             margin: 8px 0 !important;
         }
         
-        .export-mode .report-footer {
-            padding: 10px 15px !important;
-            margin-top: auto !important;
-        }
-        
         .export-mode .report-highlight {
             font-size: 1.25em !important;
             font-weight: 700 !important;
@@ -1877,8 +1823,8 @@
         .export-mode .report-footer {
             display: block !important;
             visibility: visible !important;
-            margin-top: 20px !important;
-            padding: 15px 20px 20px 20px !important;
+            margin: 0 !important;
+            padding: 0 !important;
         }
         
         .export-mode .report-quote {
@@ -3681,12 +3627,6 @@
                     <span class="report-emoji">🏠</span> 今年，你也撑起了这个家！<span class="report-emoji">🏠</span>
                 </div>
             </div>
-            <div class="report-footer" style="margin-top: auto;">
-                <div class="report-decoration">✦ ✦ ✦</div>
-                <div class="report-quote">到了八十岁，也要继续搞同人！</div>
-                <div class="report-blessing">愿你永远热爱，永远自由</div>
-                <div class="report-decoration-end">🌸</div>
-            </div>
         ` : '';
 
         // Use the same reader card on its own or as the second page.
@@ -3724,12 +3664,6 @@
                     <span class="report-emoji">💪</span> 女人，就是要多看这些才有力气讨生活啊 <span class="report-emoji arm-emoji">💪</span>
                 </div>
             </div>
-            <div class="report-footer" style="margin-top: auto;">
-                <div class="report-decoration">✦ ✦ ✦</div>
-                <div class="report-quote">到了八十岁，也要继续搞同人！</div>
-                <div class="report-blessing">愿你永远热爱，永远自由</div>
-                <div class="report-decoration-end">🌸</div>
-            </div>
         `;
         
         // Determine if we need 2 pages
@@ -3759,17 +3693,23 @@
                         
                         <!-- Swipeable Carousel -->
                         <div class="report-carousel" data-pages="${hasTwoPages ? 2 : 1}">
-                        <div class="report-carousel-track">
-                            <div class="report-page" data-page="1">
-                                ${hasCreatorData ? creatorContent : readerContent}
+                            <div class="report-carousel-track">
+                                <div class="report-page" data-page="1">
+                                    ${hasCreatorData ? creatorContent : readerContent}
+                                </div>
+                                ${hasTwoPages ? `
+                                <div class="report-page" data-page="2">
+                                    ${readerContent}
+                                </div>
+                                ` : ''}
                             </div>
-                            ${hasTwoPages ? `
-                            <div class="report-page" data-page="2">
-                                ${readerContent}
+                            <div class="report-footer">
+                                <div class="report-decoration">✦ ✦ ✦</div>
+                                <div class="report-quote">到了八十岁，也要继续搞同人！</div>
+                                <div class="report-blessing">愿你永远热爱，永远自由</div>
+                                <div class="report-decoration-end">🌸</div>
                             </div>
-                            ` : ''}
                         </div>
-                    </div>
                     
                     ${hasTwoPages ? `
                     <!-- Page Indicators -->
@@ -4279,13 +4219,11 @@
         }
     }
 
-    // Measure the active card at the PNG width, independently of the device.
-    // Let unusually long titles extend the canvas rather than clip the footer.
+    // Work only in the export clone. Both PNGs must reserve the same footer position.
     function fitAnnualExport(doc) {
         const root = doc.querySelector('.annual-report-container');
-        const page = root?.querySelector('.report-page.export-active');
-        const card = page?.querySelector('.report-section');
-        if (!card) return;
+        const active = root?.querySelector('.report-page.export-active');
+        if (!active) return;
 
         const { width, height } = EXPORT_CONFIG.annualReport;
         const set = (el, key, value) => el.style.setProperty(key, value, 'important');
@@ -4296,43 +4234,65 @@
             padding: 32px 12px 22px !important; justify-content: space-between !important;
         `;
         const header = root.querySelector('.report-header');
-        const footer = root.querySelector(':scope > .report-footer');
+        const footer = root.querySelector('.report-footer');
         const carousel = root.querySelector('.report-carousel');
         set(header, 'margin', '0');
         set(header.querySelector('.years-badge'), 'margin-bottom', '0');
-        if (footer) set(footer, 'margin', '0');
-        for (const el of [carousel, page, card]) {
+        root.appendChild(footer);
+        for (const el of [carousel, footer]) {
+            set(el, 'margin', '0');
             set(el, 'width', '100%');
             set(el, 'box-sizing', 'border-box');
             set(el, 'flex', 'none');
         }
-        set(carousel, 'margin', '0');
-        set(page, 'padding', '0 10px');
-        set(page.querySelector('.page-label'), 'margin', '12px 0 10px');
-        set(card, 'margin', '0 0 12px');
-        set(card, 'padding', '14px 16px');
-        const rows = card.querySelectorAll('.report-text');
-        const dividers = card.querySelectorAll('.report-divider');
-        for (const row of rows) {
-            set(row, 'word-break', 'normal');
-            set(row, 'overflow-wrap', 'anywhere');
-            set(row, 'box-sizing', 'border-box');
-            if (row === card.lastElementChild) {
-                set(row, 'text-align', 'center');
+
+        function measure(page, startSize) {
+            const card = page.querySelector('.report-section');
+            set(page, 'display', 'flex');
+            set(page, 'flex-direction', 'column');
+            for (const el of [page, card]) {
+                set(el, 'width', '100%');
+                set(el, 'box-sizing', 'border-box');
+                set(el, 'flex', 'none');
+            }
+            set(page, 'padding', '0 10px');
+            set(page.querySelector('.page-label'), 'margin', '12px 0 10px');
+            set(card, 'margin', '0 0 12px');
+            set(card, 'padding', '14px 16px');
+            const rows = card.querySelectorAll('.report-text');
+            const dividers = card.querySelectorAll('.report-divider');
+            for (const row of rows) {
+                set(row, 'word-break', 'normal');
+                set(row, 'overflow-wrap', 'anywhere');
+                set(row, 'box-sizing', 'border-box');
+                if (row === card.lastElementChild) {
+                    set(row, 'text-align', 'center');
+                }
+            }
+
+            for (let size = startSize; size >= 15; size -= 0.5) {
+                const gap = size - 11;
+                for (const row of rows) {
+                    set(row, 'font-size', size + 'px');
+                    set(row, 'line-height', size >= 17.5 ? '1.55' : '1.45');
+                    set(row, 'margin-bottom', row === card.lastElementChild ? '0' : gap + 'px');
+                }
+                for (const line of dividers) set(line, 'margin', gap + 'px 0');
+                const required = Math.ceil(root.getBoundingClientRect().height);
+                if (required <= height || size === 15) return required;
             }
         }
 
-        // Use the largest readable setting that keeps the standard 1242 × 1660 image.
-        for (let size = 19; size >= 15; size -= 0.5) {
-            const gap = size - 11;
-            for (const row of rows) {
-                set(row, 'font-size', size + 'px');
-                set(row, 'line-height', size >= 17.5 ? '1.55' : '1.45');
-                set(row, 'margin-bottom', row === card.lastElementChild ? '0' : gap + 'px');
-            }
-            for (const line of dividers) set(line, 'margin', gap + 'px 0');
-            if (root.offsetHeight <= height) break;
+        // Only an unusually long card needs extra height. Measure the other
+        // page once at the minimum font size, then fit the selected page as usual.
+        let sharedHeight = height;
+        set(active, 'display', 'none');
+        for (const other of carousel.querySelectorAll('.report-page:not(.export-active)')) {
+            sharedHeight = Math.max(sharedHeight, measure(other, 15));
+            set(other, 'display', 'none');
         }
+        sharedHeight = Math.max(sharedHeight, measure(active, 19));
+        set(root, 'min-height', sharedHeight + 'px');
     }
 
     // Let html2canvas derive the height from the final layout in its iframe.
@@ -4684,9 +4644,6 @@
                             }
                             .report-page { display: none !important; }
                             .report-page.export-active { display: flex !important; flex-direction: column !important; }
-                            /* Hide footers inside report-pages - only show cloned footer at container level */
-                            .report-page .report-footer { display: none !important; }
-                            .annual-report-container > .report-footer { display: block !important; }
                             `;
                         clonedDoc.head.appendChild(styleOverride);
                         
