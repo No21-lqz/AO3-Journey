@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.17
+// @version      1.0.17.1
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -2843,6 +2843,17 @@
                 saved.push(result);
             }
             const historyPages = section === 'readings' ? [] : null;
+            const historySources = historyPages && new Map();
+            function historyChanged(page, reason) {
+                const detail = {
+                    total: '总页数不一致',
+                    repeat: '整页记录重复',
+                    shift: '复查时记录不同'
+                }[reason];
+                const error = new Error('阅读历史第 ' + page + ' 页，' + detail + '。请稍后重新打开报告，无需清除缓存。');
+                error.name = 'HistoryChanged';
+                throw error;
+            }
             let checkedFirst = false;
             let first = await read(1);
             const priorPages = Math.max(savedCache?.pageCounts?.[section] || 0, saved[0]?.total || 0);
@@ -2928,13 +2939,50 @@
                     await save([section, page], label(page), result);
                 }
                 if (historyPages) {
-                    // A new visit can move the last work onto the following page.
-                    if (result.total !== first.total || result.items.some(row => history.items.has(identities.resolve(row).id))) {
-                        const error = new Error('阅读历史分页持续变化，请暂停浏览后重新打开报告。');
-                        error.name = 'HistoryChanged';
-                        throw error;
+                    if (result.total !== first.total) historyChanged(page, 'total');
+                    const source = row => identities.resolve(row).id;
+                    const duplicates = result.items.filter(row => history.items.has(source(row)));
+                    if (duplicates.length) {
+                        // A repeated page can be a redirect or a shifted feed. Never infer
+                        // completeness from two identical responses to different page URLs.
+                        const affected = new Set(duplicates.map(row => historySources.get(source(row))));
+                        if (affected.has(undefined) || (duplicates.length === result.items.length &&
+                            [...affected].some(n => historyPages[n - 1].items.length === result.items.length))) {
+                            historyChanged(page, 'repeat');
+                        }
+                        // Refetch only the overlapping pages without HTTP cache. A single
+                        // stale page should not restart hundreds of good History pages.
+                        for (const number of affected) {
+                            const check = await read(number, true);
+                            if (!sameHistoryPage(historyPages[number - 1], check)) historyChanged(number, 'shift');
+                        }
+                        const check = await read(page, true);
+                        if (check.total !== first.total) historyChanged(page, 'total');
+                        if (!check.items.some(row => history.items.has(source(row)))) {
+                            result = check;
+                            await save([section, page], label(page), result);
+                        } else {
+                            if (!sameHistoryPage(result, check)) historyChanged(page, 'shift');
+                            reuseTail = null;
+                            // feedMerger retains the first (most recent) work. Distinct
+                            // removal-form IDs prove separate records for a single work.
+                            // The same row twice can conceal a missing work at a page break.
+                            for (const row of duplicates) {
+                                const old = history.items.get(source(row));
+                                if (!old.readingId || !row.readingId || old.readingId === row.readingId ||
+                                    old.id !== row.id || old.deletedWork || row.deletedWork ||
+                                    old.year !== row.year || old.visits !== row.visits) {
+                                    if (!issues.unverifiedPage) issues.unverifiedPage = page;
+                                }
+                            }
+                            issues.overlaps += duplicates.length;
+                        }
                     }
                     historyPages.push(result);
+                    for (const row of result.items) {
+                        const id = source(row);
+                        if (!historySources.has(id)) historySources.set(id, page);
+                    }
                 }
                 if (seenInbox) {
                     if (result.partial) {
@@ -2980,7 +3028,7 @@
                     return;
                 }
             }
-            if (historyPages && await verifyMissingReadings(savedCache?.readings, history.items,
+            if (historyPages && !issues.unverifiedPage && await verifyMissingReadings(savedCache?.readings, history.items,
                 historyPages, read, checkedFirst) === false) {
                 // The next attempt must not reuse the suspect page boundaries.
                 progress.rebuildHistory = true;
@@ -3041,6 +3089,16 @@
         // Older snapshots may have counted duplicate inbox rows as complete.
         const completeInbox = compatible && cache.inboxComplete && cache.inboxTotal != null &&
             (cache.inboxVerified || cache.inboxTotal === cache.comments.size);
+        function sameHistoryPage(a, b) {
+            return a.total === b.total && a.items.length === b.items?.length &&
+                a.items.every((row, i) => {
+                    const other = b.items[i];
+                    return row.id === other.id && row.readingId === other.readingId &&
+                        row.year === other.year && row.visits === other.visits &&
+                        !!row.deletedWork === !!other.deletedWork;
+                });
+        }
+
         async function scanFeed(section, scan) {
             const isInbox = section === 'inbox';
             for (let attempt = 0; ; attempt++) {
@@ -3074,6 +3132,8 @@
         }
         let history, identities;
         await scanFeed('readings', async () => {
+            issues.overlaps = 0;
+            delete issues.unverifiedPage;
             history = feedMerger(compatible && !progress.rebuildHistory ? cache.readings : null);
             identities = readingIdentities(savedCache, priorVisits);
             function consumeReading(row) {
@@ -3115,6 +3175,13 @@
         };
         snapshot.readingCutoffs = readingCutoffs(savedCache, snapshot.readings, snapshot.readingArchive, snapshot.year);
         assertAccount(username);
+        // Leave the saved report, cutoffs, and all checkpoints untouched on a
+        // provisional result. A later refresh can verify the affected pages again.
+        if (issues.unverifiedPage) {
+            snapshot.preview = true;
+            if (memoryOnly) snapshot.unsaved = true;
+            return snapshot;
+        }
         await persist((state, pages) => {
             pages.clear();
             state.delete('progress');
@@ -3491,6 +3558,11 @@
         if (counts.skippedComments) parts.push('暂未计入的评论 ' + counts.skippedComments);
         if (parts.length) parts.push('刷新会重试');
         if (snapshot?.unsaved) parts.unshift('存储空间不足，本次报告未保存。请先导出，再腾出空间并刷新。');
+        if (counts.unverifiedPage) {
+            parts.unshift('阅读历史第 ' + counts.unverifiedPage + ' 页与前面的记录重复，已去重，仍可能漏篇。本次仅供预览，未覆盖已保存的报告。请稍后刷新。');
+        } else if (counts.overlaps) {
+            parts.unshift('阅读历史有重复记录，同一篇作品只计一次。');
+        }
         notes.textContent = parts.join(' · ');
     }
 
@@ -3626,6 +3698,7 @@
             displaySnapshot(snapshot, username);
             status.textContent = snapshot.historyDisabled
                 ? '阅读历史已关闭，仅显示创作数据。可在 Preferences 中开启 History。'
+                : snapshot.preview ? '临时报告 · 阅读历史待核对'
                 : snapshot.unsaved ? '临时报告' : '已更新 · ' + savedTime(snapshot);
         } catch (error) {
             console.error('[AO3 Journey] Scan paused:', error);

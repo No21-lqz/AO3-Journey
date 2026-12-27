@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: English Edition
 // @namespace    http://tampermonkey.net/
-// @version      1.0.17
+// @version      1.0.17.1
 // @author       No21-lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -2336,6 +2336,17 @@
                 saved.push(result);
             }
             const historyPages = section === 'readings' ? [] : null;
+            const historySources = historyPages && new Map();
+            function historyChanged(page, reason) {
+                const detail = {
+                    total: 'inconsistent page count',
+                    repeat: 'repeated page',
+                    shift: 'records changed on recheck'
+                }[reason];
+                const error = new Error('History page ' + page + ' · ' + detail + '. Reopen Journey later. Keep your saved data.');
+                error.name = 'HistoryChanged';
+                throw error;
+            }
             let checkedFirst = false;
             let first = await read(1);
             const priorPages = Math.max(savedCache?.pageCounts?.[section] || 0, saved[0]?.total || 0);
@@ -2421,13 +2432,50 @@
                     await save([section, page], label(page), result);
                 }
                 if (historyPages) {
-                    // A new visit can move the last work onto the following page.
-                    if (result.total !== first.total || result.items.some(row => history.items.has(identities.resolve(row).id))) {
-                        const error = new Error('History keeps changing. Pause browsing and reopen Journey.');
-                        error.name = 'HistoryChanged';
-                        throw error;
+                    if (result.total !== first.total) historyChanged(page, 'total');
+                    const source = row => identities.resolve(row).id;
+                    const duplicates = result.items.filter(row => history.items.has(source(row)));
+                    if (duplicates.length) {
+                        // A repeated page can be a redirect or a shifted feed. Never infer
+                        // completeness from two identical responses to different page URLs.
+                        const affected = new Set(duplicates.map(row => historySources.get(source(row))));
+                        if (affected.has(undefined) || (duplicates.length === result.items.length &&
+                            [...affected].some(n => historyPages[n - 1].items.length === result.items.length))) {
+                            historyChanged(page, 'repeat');
+                        }
+                        // Refetch only the overlapping pages without HTTP cache. A single
+                        // stale page should not restart hundreds of good History pages.
+                        for (const number of affected) {
+                            const check = await read(number, true);
+                            if (!sameHistoryPage(historyPages[number - 1], check)) historyChanged(number, 'shift');
+                        }
+                        const check = await read(page, true);
+                        if (check.total !== first.total) historyChanged(page, 'total');
+                        if (!check.items.some(row => history.items.has(source(row)))) {
+                            result = check;
+                            await save([section, page], label(page), result);
+                        } else {
+                            if (!sameHistoryPage(result, check)) historyChanged(page, 'shift');
+                            reuseTail = null;
+                            // feedMerger retains the first (most recent) work. Distinct
+                            // removal-form IDs prove separate records for a single work.
+                            // The same row twice can conceal a missing work at a page break.
+                            for (const row of duplicates) {
+                                const old = history.items.get(source(row));
+                                if (!old.readingId || !row.readingId || old.readingId === row.readingId ||
+                                    old.id !== row.id || old.deletedWork || row.deletedWork ||
+                                    old.year !== row.year || old.visits !== row.visits) {
+                                    if (!issues.unverifiedPage) issues.unverifiedPage = page;
+                                }
+                            }
+                            issues.overlaps += duplicates.length;
+                        }
                     }
                     historyPages.push(result);
+                    for (const row of result.items) {
+                        const id = source(row);
+                        if (!historySources.has(id)) historySources.set(id, page);
+                    }
                 }
                 if (seenInbox) {
                     if (result.partial) {
@@ -2473,7 +2521,7 @@
                     return;
                 }
             }
-            if (historyPages && await verifyMissingReadings(savedCache?.readings, history.items,
+            if (historyPages && !issues.unverifiedPage && await verifyMissingReadings(savedCache?.readings, history.items,
                 historyPages, read, checkedFirst) === false) {
                 // The next attempt must not reuse the suspect page boundaries.
                 progress.rebuildHistory = true;
@@ -2534,6 +2582,16 @@
         // Older snapshots may have counted duplicate inbox rows as complete.
         const completeInbox = compatible && cache.inboxComplete && cache.inboxTotal != null &&
             (cache.inboxVerified || cache.inboxTotal === cache.comments.size);
+        function sameHistoryPage(a, b) {
+            return a.total === b.total && a.items.length === b.items?.length &&
+                a.items.every((row, i) => {
+                    const other = b.items[i];
+                    return row.id === other.id && row.readingId === other.readingId &&
+                        row.year === other.year && row.visits === other.visits &&
+                        !!row.deletedWork === !!other.deletedWork;
+                });
+        }
+
         async function scanFeed(section, scan) {
             const isInbox = section === 'inbox';
             for (let attempt = 0; ; attempt++) {
@@ -2567,6 +2625,8 @@
         }
         let history, identities;
         await scanFeed('readings', async () => {
+            issues.overlaps = 0;
+            delete issues.unverifiedPage;
             history = feedMerger(compatible && !progress.rebuildHistory ? cache.readings : null);
             identities = readingIdentities(savedCache, priorVisits);
             function consumeReading(row) {
@@ -2608,6 +2668,13 @@
         };
         snapshot.readingCutoffs = readingCutoffs(savedCache, snapshot.readings, snapshot.readingArchive, snapshot.year);
         assertAccount(username);
+        // Leave the saved report, cutoffs, and all checkpoints untouched on a
+        // provisional result. A later refresh can verify the affected pages again.
+        if (issues.unverifiedPage) {
+            snapshot.preview = true;
+            if (memoryOnly) snapshot.unsaved = true;
+            return snapshot;
+        }
         await persist((state, pages) => {
             pages.clear();
             state.delete('progress');
@@ -2984,6 +3051,11 @@
         if (counts.skippedComments) parts.push('Comments skipped ' + counts.skippedComments);
         if (parts.length) parts.push('Refresh to retry');
         if (snapshot?.unsaved) parts.unshift('Storage full. Report not saved. Export before freeing space and refreshing.');
+        if (counts.unverifiedPage) {
+            parts.unshift('History page ' + counts.unverifiedPage + ' overlaps earlier results. Duplicates counted once. Some works may be missing. Preview only. Saved report unchanged. Refresh later.');
+        } else if (counts.overlaps) {
+            parts.unshift('Repeated History records were counted once per work.');
+        }
         notes.textContent = parts.join(' · ');
     }
 
@@ -3120,6 +3192,7 @@
             displaySnapshot(snapshot, username);
             status.textContent = snapshot.historyDisabled
                 ? 'History is turned off. Only creator data is shown. Enable History in Preferences to include reading.'
+                : snapshot.preview ? 'Preview · History needs verification'
                 : snapshot.unsaved ? 'Temporary report' : 'Updated · ' + savedTime(snapshot);
         } catch (error) {
             console.error('[AO3 Journey] Scan paused:', error);

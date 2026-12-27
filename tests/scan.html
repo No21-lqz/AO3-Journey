@@ -730,6 +730,51 @@ async function run(script) {
         await scan();
         check(!await state('progress'), 'resume after History stabilizes');
 
+        // Static pagination can show the same work across page boundaries
+        // without a single new visit during the scan.
+        const page2 = 'readings?page=2';
+        const firstPair = twoPages + dated(960, 2030, 1) + dated(961, 2030, 1);
+        const lastPair = twoPages + dated(962, 2030, 2) + dated(963, 2030, 1);
+        pages[feed] = firstPair;
+        pages[page2] = lastPair;
+        await scan(true);
+        const clean = (await state('cache')).savedAt;
+        check(historyCalls() === feed + ',' + page2, 'no rescan on clean pages');
+
+        const boundary = twoPages + dated(961, 2030, 1) + dated(963, 2030, 1);
+        pages[page2] = boundary;
+        // Include the deleted work 934 preserved earlier this year.
+        const provisional = await scan(true);
+        check(provisional[2030].reader.fics === 4 && visits(provisional, 2030, 934) === 3 &&
+            visits(provisional, 2030, 962) === 0 && visits(provisional, 2030, 961) === 1 &&
+            /预览|Preview/.test(notes()) && notes().includes('2') &&
+            (await state('cache')).savedAt === clean && (await state('cache')).readings.has('962') &&
+            await state('progress'), 'same reading ID on stable pages allows preview only');
+        pages[page2] = lastPair;
+        await scan();
+        check((await state('cache')).readings.size === 4 && !notes() && !await state('progress'),
+            'preview can recover on resume');
+        once = { key: page2, body: boundary };
+        await scan(true);
+        check((await state('cache')).readings.size === 4 && !notes() &&
+            historyCalls() === [feed, page2, feed, page2].join(','), 'repair stale partial page in place');
+
+        // Distinct removal IDs with the same work and counter are not two visits.
+        pages[page2] = twoPages + dated(961, 2030, 1).replace('/readings/10961', '/readings/99999') +
+            dated(962, 2030, 2) + dated(963, 2030, 1);
+        pages[feed] = firstPair + dated(964, 2030, 1);
+        const distinct = await scan(true);
+        check((await state('cache')).issues.overlaps === 1 && distinct[2030].reader.fics === 6 &&
+            visits(distinct, 2030, 961) === 1 && !await state('progress'), 'deduplicate verified separate records');
+        const verified = (await state('cache')).savedAt;
+        pages[page2] = lastPair.replace('>2</a>', '>3</a>');
+        await scan(true);
+        check((await state('cache')).savedAt === verified && (await state('progress')).rebuildHistory &&
+            /总页数|page count/.test(q('#journey-sync').textContent), 'inconsistent totals still pause with reason');
+        pages[page2] = lastPair;
+        await scan(true);
+        check(!await state('progress'), 'ordinary pages after a changed total');
+
         // A failed atomic save must leave the prior cache and last good checkpoint intact.
         const beforeQuota = (await state('cache')).savedAt;
         const put = IDBObjectStore.prototype.put;
