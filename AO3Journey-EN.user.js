@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: English Edition
 // @namespace    http://tampermonkey.net/
-// @version      1.0.17
+// @version      1.0.18-beta.1
 // @author       No21-lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -147,6 +147,65 @@
             }
         }
         
+        .year-view .journey-months {
+            display: grid;
+            grid-template-columns: repeat(12, minmax(0, 1fr));
+            margin: 10px 0 5px;
+            font: 12px/1.3 system-ui, sans-serif;
+            color: #456863;
+            text-align: center;
+            font-variant-numeric: tabular-nums;
+        }
+        .year-view .journey-month { min-width: 0; }
+        .year-view .journey-month-plot {
+            height: 88px;
+            display: flex;
+            align-items: center;
+            flex-direction: column;
+            justify-content: flex-end;
+            border-bottom: 1px solid #afd7cd;
+            margin-bottom: 4px;
+        }
+        .year-view .journey-month-plot.wide .journey-count { font-size: 11px; }
+        .year-view .journey-month-bar {
+            width: 62%;
+            max-width: 26px;
+            border-radius: 4px 4px 0 0;
+            background: #75bdb0;
+            margin-top: 3px;
+        }
+        .year-view .journey-month.peak { color: #06564e; font-weight: 750; }
+        .year-view .journey-month.peak .journey-month-bar { background: #116f66; }
+        .year-view .journey-caption {
+            font-size: 13px;
+            color: #4a605d;
+            line-height: 1.5;
+            overflow-wrap: anywhere;
+            margin: 4px 0 6px;
+        }
+        .year-view .journey-peak { font-size: 15px; color: #116f66; font-weight: 650; }
+        .year-view .journey-enable-inbox {
+            color: #116f66 !important;
+            padding: 5px 9px !important;
+            background: #e5f6f1 !important;
+            border: 1px solid #afd7cd !important;
+            font-size: 13px !important;
+            border-radius: 8px !important;
+            box-shadow: none !important;
+            max-width: 100%;
+            white-space: normal !important;
+        }
+        @media (max-width: 480px) {
+            .year-view:not(.year-export) .journey-months { font-size: 10px; }
+            .year-view:not(.year-export) .journey-month-plot.wide .journey-count {
+                font-size: 10px;
+                transform: rotate(-90deg);
+                margin-bottom: 10px;
+            }
+            .year-view:not(.year-export) .journey-month-plot { height: 106px; }
+        }
+        .year-view.year-export .journey-enable-inbox { display: none !important; }
+
         #journey-header.hidden {
             display: none;
         }
@@ -1650,6 +1709,8 @@
                     relationships: Object.create(null),
                     tags: Object.create(null),
                     workVisits: Object.create(null),
+                    months: Array(12).fill(0),
+                    replies: Object.create(null),
                     authors: Object.create(null)
                 }
             };
@@ -1919,7 +1980,8 @@
             if (!next) return;
             if (String(item.id).startsWith('missing-')) reliable = false;
             const same = item.id === next.id && item.year === next.year && item.workId === next.workId &&
-                item.visits === next.visits && item.commenterName === next.commenterName;
+                item.visits === next.visits && item.commenterName === next.commenterName &&
+                (!item.month || !next.month || item.month === next.month);
             matches = same ? matches + 1 : 0;
 
             // A revisit moves an existing work up the list. Consume its old
@@ -2005,7 +2067,7 @@
             if (!work) return row;
             // The placeholder has no visit count. Use the known observation,
             // retaining a strictly earlier baseline if the work has returned.
-            if (row.year < work.year) return { ...work, year: row.year, visits: row.visits, deletedWork: true };
+            if (row.year < work.year) return { ...work, year: row.year, month: row.month, visits: row.visits, deletedWork: true };
             return { ...work, deletedWork: true };
         }
         return { track, resolve };
@@ -2103,12 +2165,12 @@
         return { readings: current, readingArchive: archive, legacyVisitsImported };
     }
 
-    function addAnnualReadings(snapshot) {
+    function addAnnualReadings(snapshot, username) {
         const { readings, readingArchive, readingCutoffs } = snapshot;
         function countVisit(row, previous) {
             const cutoff = readingCutoffs?.get(row.year + ':' + row.id) || 0;
             const visits = row.visits - Math.max(previous, cutoff);
-            if (visits > 0) addReading(visits === row.visits ? row : { ...row, visits });
+            if (visits > 0) addReading(visits === row.visits ? row : { ...row, visits }, username);
         }
         function replay(older, live) {
             let total = 0;
@@ -2203,7 +2265,7 @@
         return true;
     }
 
-    async function runScan(db, username, forceFullScan, savedCache, revision) {
+    async function runScan(db, username, forceFullScan, savedCache, revision, includeInbox) {
         let memoryOnly = false;
         const quotaNotice = 'Storage full. New progress is only in this tab.';
         async function persist(write, final = false) {
@@ -2556,7 +2618,9 @@
             }
         }
         let inbox = feedMerger(null);
-        if (works.size) {
+        // Readers without posted works opt in once. Reuse the normal Inbox checkpoints.
+        progress.readerInbox = includeInbox ?? progress.readerInbox ?? savedCache?.readerInbox ?? false;
+        if (works.size || progress.readerInbox) {
             await scanFeed('inbox', async () => {
                 issues.cachedComments = issues.skippedComments = 0;
                 const reuse = completeInbox && !progress.rebuildInbox;
@@ -2599,6 +2663,7 @@
             pageCounts,
             works,
             issues,
+            readerInbox: progress.readerInbox,
             inboxComplete: !issues.cachedComments && !issues.skippedComments,
             inboxVerified: !issues.cachedComments && !issues.skippedComments,
             inboxTotal,
@@ -2895,7 +2960,7 @@
                 continue;
             }
             // Count guests in the total without conflating anonymous identities in rankings.
-            items.push({ id, workId, year, commenterName: author?.textContent.trim() || null });
+            items.push({ id, workId, year, login: login?.toLowerCase(), commenterName: author?.textContent.trim() || null });
         }
         return { items, cached, skipped };
     }
@@ -2909,11 +2974,48 @@
         return /^(mature|explicit)$/i.test((rating.title || rating.textContent).trim());
     }
 
+    // AO3 has one last-viewed date per work, regardless of the visit count.
+    // Never use the publication date or infer January from a year-only record.
+    function lastVisit(text, now = new Date()) {
+        const label = text.split(/\bVisited\s+(?:once|[\d,]+\s+times?)/i)[0];
+        const iso = label.match(/\b(\d{4})-(\d\d)-(\d\d)\b/);
+        const day = label.match(/\b(\d{1,2})\s+([a-z]{3})[a-z]*\s+(\d{4})\b/i);
+        const us = label.match(/\b([a-z]{3})[a-z]*\s+(\d{1,2}),?\s+(\d{4})\b/i);
+        if (iso || day || us) {
+            const date = parseAO3DateToDate(label);
+            const year = Number(iso?.[1] || day?.[3] || us?.[3]);
+            const expectedDay = Number(iso?.[3] || day?.[1] || us?.[2]);
+            if (date && date.getFullYear() === year && date.getDate() === expectedDay &&
+                (!iso || date.getMonth() + 1 === Number(iso[2]))) {
+                return { year, month: date.getMonth() + 1 };
+            }
+        }
+        const relative = label.match(/\b(\d+|an?|one)\s+(second|minute|hour|day|week)s?\b/i);
+        if (relative || /\b(today|yesterday|just now)\b/i.test(label)) {
+            const date = new Date(now);
+            const n = relative ? (Number.isFinite(Number(relative[1])) ? Number(relative[1]) : 1) : /yesterday/i.test(label) ? 1 : 0;
+            const unit = relative?.[2].toLowerCase() || 'day';
+            if (unit === 'day' || unit === 'week') date.setDate(date.getDate() - n * (unit === 'week' ? 7 : 1));
+            else date.setTime(date.getTime() - n * { hour: 3600, minute: 60, second: 1 }[unit] * 1000);
+            if (Number.isFinite(date.getTime())) return { year: date.getFullYear(), month: date.getMonth() + 1 };
+        }
+        return { year: extractYear(label), month: null };
+    }
+
+    function workAuthors(item) {
+        const names = new Map();
+        for (const anchor of item.querySelectorAll('h4.heading a[rel~="author"]')) {
+            const login = anchor.getAttribute('href')?.match(/\/users\/([\w-]+)(?:\/|$)/)?.[1];
+            if (login && login.toLowerCase() !== 'orphan_account') names.set(login.toLowerCase(), login);
+        }
+        return [...names.values()];
+    }
+
     function readHistory(doc, page) {
         const readings = [];
         doc.querySelectorAll('li.reading').forEach((item, index) => {
             const viewed = item.querySelector('h4.viewed.heading')?.textContent || '';
-            const year = extractYear(viewed);
+            const { year, month } = lastVisit(viewed);
             if (!year) return;
 
             const link = item.querySelector('h4.heading a[href*="/works/"]');
@@ -2928,7 +3030,8 @@
             const visits = viewed.match(/Visited\s+([\d,]+)\s+time/i);
             const tags = selector => Array.from(item.querySelectorAll(selector), a => a.textContent.trim());
             readings.push({
-                readingId,
+                readingId, month, byline: workAuthors(item),
+                ownWork: item.classList.contains('own'),
                 ...(item.classList.contains('deleted') ? { deletedWork: true } : {}),
                 id: workId || (readingId ? 'reading-' + readingId : 'missing-' + year + '-' + page + '-' + index),
                 year,
@@ -2946,18 +3049,22 @@
         return readings;
     }
 
-    function addReading(item) {
+    function addReading(item, username) {
         initYear(item.year);
         const r = yearlyStats[item.year].reader;
         r.fics++;
         r.words += item.words;
         if (item.mature) r.matureClicks += item.visits;
         r.workVisits[item.id] = { title: item.title, url: item.url, visits: item.visits };
-        if (item.author) {
-            if (!r.authors[item.author]) {
-                r.authors[item.author] = { works: 0, visits: 0, topWork: null, topWorkVisits: 0 };
+        if (!item.byline) r.legacy = true;
+        if (Number.isInteger(item.month) && item.month >= 1 && item.month <= 12) r.months[item.month - 1]++;
+        const names = item.byline ?? (item.author ? [item.author] : []);
+        for (const name of names) {
+            if (name.toLowerCase() === username?.toLowerCase()) continue;
+            if (!r.authors[name]) {
+                r.authors[name] = { works: 0, visits: 0, topWork: null, topWorkVisits: 0 };
             }
-            const author = r.authors[item.author];
+            const author = r.authors[name];
             author.works++;
             author.visits += item.visits;
             if (item.visits > author.topWorkVisits) {
@@ -3009,7 +3116,24 @@
             }
         }
         if (!snapshot.historyDisabled) {
-            addAnnualReadings(snapshot);
+            addAnnualReadings(snapshot, username);
+            let oldComments = false;
+            for (const comment of snapshot.comments.values()) {
+                const { workId, year, login } = comment;
+                if (!('login' in comment) && !snapshot.works.has(workId)) oldComments = true;
+                const reader = yearlyStats[year]?.reader;
+                if (!reader || !login || login === username.toLowerCase() || snapshot.works.has(workId)) continue;
+                const work = snapshot.readings.get(workId);
+                if (!work || work.deletedWork || work.ownWork) continue;
+                const author = work.byline?.find(name => name.toLowerCase() === login);
+                if (author) addToCounter(reader.replies, author);
+            }
+            for (const { reader } of Object.values(yearlyStats)) {
+                reader.hasInbox = !!snapshot.pageCounts?.inbox;
+                reader.canToggleInbox = !snapshot.works.size;
+                if (oldComments) reader.legacy = true;
+                reader.partialReplies = !snapshot.inboxComplete;
+            }
         }
 
         if (CONFIG.DEBUG_MODE) {
@@ -3021,6 +3145,7 @@
         document.getElementById('annual-report-banner').textContent = '';
         wrapper.classList.remove('annual-report-active');
         renderResults();
+        document.querySelectorAll('.journey-enable-inbox').forEach(button => { button.disabled = isScanning; });
         completedUser = username;
         displayedAt = snapshot.savedAt;
         showNotes(snapshot);
@@ -3047,7 +3172,7 @@
         }
     }
 
-    async function startScan(forceFullScan = false) {
+    async function startScan(forceFullScan = false, includeInbox) {
         if (isScanning) return;
         const refreshBtn = document.getElementById('refresh-journey');
         const exportBtn = document.getElementById('export-journey');
@@ -3091,6 +3216,7 @@
             }
             step.textContent = '';
             refreshBtn.disabled = true;
+            document.querySelectorAll('.journey-enable-inbox').forEach(button => { button.disabled = true; });
             recheck.hidden = true;
             const username = getLoggedInUsername();
             document.getElementById('journey-title').textContent = username ? `${username}’s AO3 Journey` : 'AO3 Journey';
@@ -3113,7 +3239,7 @@
                 status.textContent = timestamp ? 'Updating · Saved ' + timestamp : 'Updating saved report…';
             }
 
-            const snapshot = await runScan(db, username, forceFullScan, cache, revision);
+            const snapshot = await runScan(db, username, forceFullScan, cache, revision, includeInbox);
             // Avoid replacing the report while html2canvas is cloning it.
             await waitForExport(exportBtn);
             assertAccount(username);
@@ -3142,6 +3268,7 @@
         } finally {
             isScanning = false;
             refreshBtn.disabled = false;
+            document.querySelectorAll('.journey-enable-inbox').forEach(button => { button.disabled = false; });
             recheck.hidden = !completedUser;
             if (step) step.textContent = '';
             db?.close();
@@ -3170,6 +3297,7 @@
 
     // Local line icons keep the subsection labels consistent in PNG exports.
     const YEAR_ICONS = {
+        bars: '<path d="M3 20h18M6 16v-5m6 5V4m6 12V8" stroke-width="3"/>',
         trophy: '<path d="M8 3h8v9a4 4 0 0 1-8 0zM8 5H3v2a5 5 0 0 0 5 5m8-7h5v2a5 5 0 0 1-5 5m-4 4v5m-4 0h8"/>',
         readers: '<circle cx="9" cy="8" r="4"/><path d="M2 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1m0-16a4 4 0 0 1 0 8m2 3q4 1 4 5"/>',
         circles: '<circle cx="9" cy="10" r="7"/><circle cx="15" cy="14" r="7"/>',
@@ -3185,6 +3313,78 @@
             fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${YEAR_ICONS[name]}</svg>`;
         return `<img alt="${alt}" src="data:image/svg+xml,${encodeURIComponent(svg)}">`;
     }
+
+    function peakMonths(reader) {
+        const max = Math.max(...reader.months);
+        const names = [];
+        reader.months.forEach((value, i) => {
+            if (max > 0 && value === max) names.push(new Date(2000, i, 1).toLocaleString('en', { month: 'short' }));
+        });
+        return { max, names, known: reader.months.reduce((a, b) => a + b, 0) };
+    }
+
+    function readerInsights(r, year) {
+        const { max, names, known } = peakMonths(r);
+        const heading = (icon, text) => `<div class="subsection-label">${yearIcon(icon, '#15796e')}${text}</div>`;
+        const rows = [];
+        if (max) {
+            const complete = known === r.fics;
+            rows.push(heading('bars', complete ? 'Peak reading month' : 'Monthly breakdown (partial)'));
+            const peak = names.join(', ');
+            if (complete) rows.push(`<div class="journey-peak">${peak} · ${max.toLocaleString()} works</div>`);
+            const bars = r.months.map((value, i) => {
+                const height = value ? Math.max(2, Math.round(value / max * 66)) : 0;
+                const title = `Month ${i + 1}, ${value} works`;
+                return `<div class="journey-month${complete && value === max ? ' peak' : ''}" role="img" title="${title}" aria-label="${title}">
+                    <div class="journey-month-plot${value > 99 ? ' wide' : ''}">
+                        <span class="journey-count">${value || ''}</span>
+                        <span class="journey-month-bar" style="height:${height}px"></span>
+                    </div>${i + 1}</div>`;
+            }).join('');
+            rows.push(`<div class="journey-months" role="group" aria-label="${year}">${bars}</div>`);
+            rows.push('<div class="journey-caption">Each work counts once in its last recorded month for the year.</div>');
+        }
+        if (known < r.fics) {
+            rows.push(`<div class="journey-caption">${r.fics - known} works lack a month and are excluded.</div>`);
+        }
+        if (Object.keys(r.authors).length) {
+            rows.push(heading('book', 'Most-read authors'));
+            const counts = Object.fromEntries(Object.entries(r.authors).map(([name, data]) => [name, data.visits]));
+            rows.push(renderTopItems(counts, 3, value => value.toLocaleString() + ' visits'));
+        }
+        if (Object.keys(r.replies).length) {
+            rows.push(heading('readers', 'Authors who replied most'));
+            rows.push(renderTopItems(r.replies, 3, value => value.toLocaleString() + ' replies'));
+            rows.push('<div class="journey-caption">Only Inbox replies matching a credited author. Years are estimated from message dates.</div>');
+        } else if (r.hasInbox && !r.legacy && !r.partialReplies) {
+            rows.push('<div class="journey-caption">No author replies matched this year.</div>');
+        }
+        if (r.legacy) rows.push('<div class="journey-caption" data-html2canvas-ignore="true">Use Full check to fill gaps in older records.</div>');
+        if (r.canToggleInbox) {
+            const label = r.hasInbox ? 'Stop syncing replies' : 'Find author replies';
+            rows.push(`<button type="button" data-html2canvas-ignore="true" class="journey-enable-inbox" data-include="${!r.hasInbox}">${label}</button>`);
+        }
+        return rows.join('');
+    }
+
+    function annualInsights(r) {
+        const parts = [];
+        const { max, names, known } = peakMonths(r);
+        // Don't declare a winner on a shared card when dates are missing.
+        if (known === r.fics && names.length === 1 && max > 1) {
+            parts.push(`Your peak month was <span class="report-highlight">${names[0]}</span>, with ${max.toLocaleString()} works last visited then.`);
+        }
+        const replies = Object.entries(r.replies).sort((a, b) => b[1] - a[1]);
+        const replyLeader = !r.legacy && !r.partialReplies && replies.length && replies[0][1] !== replies[1]?.[1];
+        if (replyLeader) {
+            const [name, count] = replies[0];
+            parts.push(`In your Inbox, <span class="report-highlight coral">${escapeHtml(name)}</span> replied most often (${count.toLocaleString()}).`);
+        }
+        const icon = replyLeader ? '💌' : '📅';
+        return parts.length ? `<div class="report-text"><span class="report-emoji">${icon}</span> ${parts.join(' ')}</div>
+                <div class="report-divider"></div>` : '';
+    }
+
 
     function renderTopItems(obj, limit = 3, formatValue = null) {
         const sorted = Object.entries(obj)
@@ -3407,12 +3607,13 @@
                 ${Y !== '—' ? `
                 <div class="report-divider"></div>
                 <div class="report-text">
-                    <span class="report-emoji">👩‍🏫</span> Your favorite author is <span class="report-highlight chestnut">${escapeHtml(Y)}</span> — you read their <span class="nowrap"><span class="report-highlight">${Z}</span> works</span> a total of <span class="nowrap"><span class="report-number">${AA}</span> times</span>. Your favorite is "<span class="report-highlight coral">${escapeHtml(AB)}</span>", which you revisited <span class="nowrap"><span class="report-number">${AC}</span> times</span>!
+                    <span class="report-emoji">👩‍🏫</span> Your most-read author is <span class="report-highlight chestnut">${escapeHtml(Y)}</span> — you read their <span class="nowrap"><span class="report-highlight">${Z}</span> works</span> a total of <span class="nowrap"><span class="report-number">${AA}</span> times</span>. Your favorite is "<span class="report-highlight coral">${escapeHtml(AB)}</span>", which you revisited <span class="nowrap"><span class="report-number">${AC}</span> times</span>!
                 </div>
                 ` : ''}
                 
                 <div class="report-divider"></div>
                 
+                ${annualInsights(r)}
                 <div class="report-text report-closing" style="text-align: center; font-size: 17px;">
                     <span class="report-emoji">💪</span> Reading is self-care! Keep feeding your soul! <span class="report-emoji">💪</span>
                 </div>
@@ -3811,6 +4012,7 @@
                             </div>
                         </div>
                         
+                        ${readerInsights(r, year)}
                         <div class="subsection-label">${yearIcon('circles', '#15796e')}Top Fandoms</div>
                         ${renderTopItems(r.fandoms, 3)}
                         
@@ -4809,6 +5011,20 @@
         const exportBtn = document.getElementById('export-journey');
         exportBtn.addEventListener('click', () => exportJourney(exportBtn));
         
+        overlay.addEventListener('click', event => {
+            const toggle = event.target.closest?.('.journey-enable-inbox');
+            if (toggle) {
+                if (toggle.dataset.include === 'false') {
+                    startScan(false, false);
+                    return;
+                }
+                if (isScanning) return;
+                if (confirm('Include Inbox in scans and refreshes? Match author replies using account, work, date and comment ID. No comment text is saved.')) {
+                    startScan(false, true);
+                }
+            }
+        });
+
         // Refresh uses the same incremental scan as reopening Journey.
         document.getElementById('refresh-journey').addEventListener('click', () => startScan());
         document.getElementById('journey-recheck').addEventListener('click', () => {

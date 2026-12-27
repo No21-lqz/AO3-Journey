@@ -72,7 +72,7 @@ async function run(script) {
         .split('/images/ao3_logos/logo_42.png').join('data:,')
         .replace(/    \/\/ =+ INITIALIZATION =+/,
             `window.fixture = {
-                beginExport, buildReadingArchive, startScan, openScanDatabase, readState, commentYear,
+                lastVisit, beginExport, buildReadingArchive, startScan, openScanDatabase, readState, commentYear,
                 stats: () => yearlyStats, getLoggedInUsername, fetchWithRetry, fetchPage, storageOperation,
                 config: CONFIG, cooldownUntil, recordLimit, busy: () => isScanning,
                 resetLimit: () => { retryAt = 0; localStorage.removeItem(cooldownKey); }
@@ -509,6 +509,52 @@ async function run(script) {
         onlyReader.finish();
         pages['readings?page=1'] = '<h2 class="heading">History</h2><h3 class="landmark">List of History Items</h3>';
         check(!Object.keys(await scan(true)).length && !(await state('progress')), 'genuine empty account');
+
+        // An individual work contributes once to its last month, even after many visits.
+        check(api.lastVisit('Last visited: 2 days ago Visited 2025 times', new Date(2026, 0, 1)).month === 12 &&
+            api.lastVisit('Last visited: 2 days ago', new Date(2026, 0, 1)).year === 2025 &&
+            api.lastVisit('Last visited: 2026 Visited 12 times').month === null, 'relative dates and old years');
+        const by = (id, names, date, visits) => reading(id, 'general-audience', visits)
+            .replace('1 Jan 2026', date).replace('</h4>', names.map(name =>
+                '<a href="/users/' + name + '/pseuds/alias" rel="author">Alias</a>').join('') + '</h4>');
+        pages['readings?page=1'] = by(61, ['Pine', 'Pine', 'Reed'], '27 Aug 2026', 30) +
+            by(62, ['Reed'], '2026-08-10', 4) + by(63, ['Willow'], 'Jan 13, 2026', 5) +
+            by(64, ['orphan_account'], '22 Jun 2026', 90);
+        const report = (await scan(true))[2026].reader;
+        check(!calls.some(p => p.includes('inbox') || p.startsWith('/works/')), 'no extra work requests for readers');
+        check(report.months[7] === 2 && report.months[0] === 1 && report.months[5] === 1 &&
+            report.months.reduce((sum, val) => sum + val) === 4, 'monthly distinct works');
+        check(report.authors.Reed.visits === 34 && report.authors.Pine.visits === 30 &&
+            !report.authors.orphan_account, 'coauthors, alternate pseuds and repeats');
+        const yearView = '.year-view[data-year="2026"] ';
+        check(document.querySelectorAll(yearView + '.journey-month').length === 12 &&
+            q(yearView + '.journey-month.peak').getAttribute('aria-label').includes('8'), 'peak month');
+        pages['inbox?page=1'] = comment(101, 61, 'PINE', '1 Feb 2026').repeat(2) +
+            comment(102, 61, 'Reed', '2 Mar 2026') + comment(103, 61, 'Pine', '2 Mar 2026') +
+            comment(104, 61, 'OtherReader', '2 Mar 2026') + comment(105, 62, 'Pine', '2 Mar 2026') +
+            comment(106, 61, user, '3 Mar 2026') + comment(107, 61, 'Pine', '3 Mar 2025') +
+            comment(108, 61, '', '2 Mar 2026');
+        const withInbox = await clickScan(yearView + '.journey-enable-inbox');
+        check(withInbox[2026].reader.replies.Pine === 2 && withInbox[2026].reader.replies.Reed === 1 &&
+            Object.keys(withInbox[2026].reader.replies).length === 2 &&
+            withInbox[2026].creator.comments === 0 && (await state('cache')).readerInbox,
+            'Inbox opt-in matches credited accounts by work and year, including coauthors');
+        check(!calls.some(p => p.startsWith('/works/')), 'no work or comment thread fetches');
+        await scan();
+        check(calls.includes('inbox?page=1') && api.stats()[2026].reader.replies.Pine === 2, 'refresh without duplicate replies');
+        await clickScan(yearView + '.journey-enable-inbox');
+        check(!calls.includes('inbox?page=1') && !Object.keys(api.stats()[2026].reader.replies).length, 'stop Inbox sync');
+        pages['readings?page=1'] = by(61, ['Pine'], '2026-01-30', 31) + by(62, ['Reed'], '2026-10-10', 7);
+        await scan(true);
+        check(document.querySelectorAll(yearView + '.journey-month.peak').length === 2, 'show all tied months');
+
+        pages['readings?page=1'] = by(61, ['Pine'], '2026', 31) + by(62, ['Reed'], '2026-10-10', 7);
+        await scan(true);
+        check(!q(yearView + '.journey-month.peak') && !q(yearView + '.journey-peak') &&
+            api.stats()[2026].reader.months[0] === 0, 'unknown month cannot create January or a false peak');
+
+        pages['readings?page=1'] = '<h2 class="heading">History</h2><h3 class="landmark">List of History Items</h3>';
+        await scan(true);
 
         // Start from an old IndexedDB snapshot and a title-keyed v1.0.0 mobile cache.
         const probe = await state('cache');
