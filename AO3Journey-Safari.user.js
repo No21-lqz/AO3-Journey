@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    https://archiveofourown.org/
-// @version      1.0.17
+// @version      1.0.18
 // @description  Track your complete AO3 journey as both creator and reader (Safari Userscripts compatible). Now with local caching for faster subsequent scans!
 // @author       No21_lqz
 // @match        https://archiveofourown.org/* 
@@ -1027,6 +1027,13 @@
             50% { box-shadow: 0 4px 25px rgba(239, 148, 25, 0.5); }
         }
         
+        /* Keep CJK punctuation at its full advance width. html2canvas measures
+           DOM text ranges but draws independent canvas runs, so automatic
+           punctuation trimming can overlap adjacent brackets (e.g. 《【). */
+        .annual-report-view, .year-view {
+            text-spacing-trim: space-all;
+        }
+
         .annual-report-view {
             display: none;
             font-family: 'Noto Serif SC', 'Noto Serif CJK SC', 'PingFang SC', 'Hiragino Sans GB', 'KaiTi', 'STKaiti', serif !important;

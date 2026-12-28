@@ -66,6 +66,7 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
 - Responsive design for desktop, tablet, and mobile
 - Gradient backgrounds and smooth animations
 - 2026 annual report on pale cream with AO3 red and fine gold borders, both on screen and in PNG exports
+- 1.0.18: Preserve full-width CJK punctuation spacing in reports and PNG exports, including titles starting with 【 or 《. / 修复作品标题中的中文括号在报告图片中重叠的问题。
 
 ### 💾 Smart Caching
 

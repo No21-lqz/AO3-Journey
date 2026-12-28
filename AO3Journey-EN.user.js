@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: English Edition
 // @namespace    http://tampermonkey.net/
-// @version      1.0.17
+// @version      1.0.18
 // @author       No21-lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -612,6 +612,13 @@
             50% { box-shadow: 0 4px 25px rgba(239, 148, 25, 0.5); }
         }
         
+        /* Keep CJK punctuation at its full advance width. html2canvas measures
+           DOM text ranges but draws independent canvas runs, so automatic
+           punctuation trimming can overlap adjacent brackets (e.g. 《【). */
+        .annual-report-view, .year-view {
+            text-spacing-trim: space-all;
+        }
+
         .annual-report-view {
             display: none;
             font-family: 'Georgia', 'Times New Roman', serif !important;

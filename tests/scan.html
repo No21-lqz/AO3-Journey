@@ -72,7 +72,7 @@ async function run(script) {
         .split('/images/ao3_logos/logo_42.png').join('data:,')
         .replace(/    \/\/ =+ INITIALIZATION =+/,
             `window.fixture = {
-                beginExport, buildReadingArchive, startScan, openScanDatabase, readState, commentYear,
+                beginExport, buildReadingArchive, startScan, openScanDatabase, readState, commentYear, renderAnnualReport,
                 stats: () => yearlyStats, getLoggedInUsername, fetchWithRetry, fetchPage, storageOperation,
                 config: CONFIG, cooldownUntil, recordLimit, busy: () => isScanning,
                 resetLimit: () => { retryAt = 0; localStorage.removeItem(cooldownKey); }
@@ -426,6 +426,39 @@ async function run(script) {
 
         const q = selector => document.querySelector(selector);
         q('#confirm-yes-btn').click();
+        // Punctuation is part of the title, never formatting markup. Cover both
+        // report cards and the CJK spacing rule inherited by their highlights.
+        {
+            const stats = api.stats()[2026];
+            const work = [...stats.creator.topWorks].sort((a, b) => b.kudos - a.kudos)[0];
+            const oldTitle = work.title, oldAuthors = stats.reader.authors;
+            const author = { works: 1, visits: 176, topWork: '', topWorkVisits: 176 };
+            stats.reader.authors = { BracketFixture: author };
+            const sample = document.createElement('div');
+            sample.style.cssText = 'position:absolute;left:-9999px;width:621px';
+            document.body.appendChild(sample);
+            try {
+                const titles = ['【测试】故事', '《【双重】标题》', '【A & B】<标题>', '【' + '长篇故事'.repeat(40) + '】'];
+                for (const title of titles) {
+                    work.title = author.topWork = title;
+                    sample.innerHTML = api.renderAnnualReport(2026, user);
+                    const rendered = ['creator', 'reader'].map(kind =>
+                        [...sample.querySelectorAll('.report-section.' + kind + ' .report-highlight.coral')]
+                            .find(el => el.textContent === title));
+                    check(rendered.every(el => el && !el.children.length), 'literal bracketed work titles on both cards');
+                    if (window.CSS && CSS.supports('text-spacing-trim', 'space-all')) {
+                        check(rendered.every(el => getComputedStyle(el).getPropertyValue('text-spacing-trim') === 'space-all'),
+                            'full-width punctuation in both report cards');
+                        check(getComputedStyle(q('.year-view .list-item-title')).getPropertyValue('text-spacing-trim') === 'space-all',
+                            'full-width punctuation in yearly detail');
+                    }
+                }
+            } finally {
+                work.title = oldTitle;
+                stats.reader.authors = oldAuthors;
+                sample.remove();
+            }
+        }
         const carousel = q('.report-carousel');
         // Test both directions of uneven content, including reflow after opening.
         const overlay = q('#journey-overlay');
