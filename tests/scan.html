@@ -54,6 +54,27 @@ async function run(script) {
             once = null;
             return new Response(greeting.outerHTML + '<div id="main">' + body + '</div>');
         }
+        // Use real AO3 private Statistics/Collected layout. Most existing
+        // fixtures only exercise ordinary works, so synthesize their ownership.
+        if (key === 'stats?flat_view=true' && !(key in pages)) {
+            const ids = new Set();
+            for (const [path, html] of Object.entries(pages)) {
+                if (!/^works(?:\/collected)?\?page=/.test(path)) continue;
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                for (const link of doc.querySelectorAll('li.work.blurb h4.heading a[href*="/works/"]')) {
+                    ids.add(link.getAttribute('href').match(/\/works\/(\d+)/)[1]);
+                }
+            }
+            const body = '<h2 class="heading">Statistics</h2><ol class="year actions"><li><span class="current">All Years</span></li></ol>' +
+                '<ul class="statistics index group"><li class="fandom listbox group"><ul class="index group">' +
+                Array.from(ids, id => '<li><dl><dt><a href="/works/' + id + '">Book' + id + '</a></dt></dl></li>').join('') +
+                '</ul></li></ul>';
+            return new Response(greeting.outerHTML + '<div id="main">' +
+                (ids.size ? body : '<h2 class="heading">Statistics</h2><p>You currently have no works posted to the Archive.</p>') + '</div>');
+        }
+        if (key === 'works/collected?page=1' && !(key in pages)) {
+            return new Response(greeting.outerHTML + '<div id="main"><h2 class="heading">Works in Challenges/Collections</h2><ol class="work index group"></ol></div>');
+        }
         if (!(key in pages)) throw new Error('Simulated interruption at ' + key);
         const response = new Response(greeting.outerHTML + '<div id="main">' + pages[key] + '</div>');
         if (redirected && key === 'readings?page=1') {
@@ -796,6 +817,112 @@ async function run(script) {
         window.fetch = serve;
         await scan();
         check(!await state('progress') && api.stats()[2026].creator.words === 1234, 'recover after signing back in');
+
+        // Privacy options must alter the actual data, not just CSS or exports.
+        window.mockYear = 2026;
+        const publicWork = work(981, 100, 3, 1, ['PublicCP']);
+        const privateWork = work(982, 500, 12, 4, ['SecretCP']).replace('work blurb', 'own anonymous work blurb');
+        pages['/works/982'] += '<h3 class="byline heading">Anonymous</h3>' +
+            '<p id="kudos"><a href="/users/SecretGiver">SecretGiver</a></p>';
+        const mysteryWork = work(983, 999, 30, 1, ['MysteryCP']).replace('work blurb', 'own mystery work blurb');
+        const collection = list => '<h2 class="heading">Works in Challenges/Collections</h2><ol class="work index group">' + list + '</ol>';
+        // Duplicate work ID on public/collected lists, plus a stats-only work.
+        pages['works?page=1'] = publicWork + privateWork;
+        pages['works/collected?page=1'] = collection(privateWork + mysteryWork);
+        work(984, 700, 20, 2, ['StatsOnlyCP']);
+        pages['/works/984'] += '<h3 class="byline heading">Anonymous (Owner)</h3>';
+        pages['stats?flat_view=true'] = '<h2 class="heading">Statistics</h2><ol class="year actions"><li><span class="current">All Years</span></li></ol>' +
+            '<ul class="statistics index group"><li class="fandom listbox group"><ul class="index group">' +
+            [[981,3],[982,12],[983,30],[984,20]].map(([id,k]) =>
+                '<li><dl><dt><a href="/works/' + id + '">Book' + id + '</a></dt><dd><dl class="stats"><dd class="kudos">' + k + '</dd></dl></dd></dl></li>').join('') +
+            '</ul></li></ul>';
+        pages['inbox?page=1'] = '<h2 class="heading">My Inbox (6 comments)</h2>' +
+            comment(981, 981, 'Reader', '1 Jan 2026') +
+            comment(982, 982, 'SecretReader', '2 Jan 2026').replace('Alias', 'SecretReader') +
+            comment(983, 982, '', '2 Jan 2026') +
+            comment(984, 982, '', '2 Jan 2026').replace('Guest', 'Anonymous Creator') +
+            comment(985, 984, 'Other', '2 Jan 2026') +
+            comment(986, 983, 'Other', '2 Jan 2026');
+        pages['readings?page=1'] = blank;
+        const legacyAnon = await state('cache');
+        delete legacyAnon.anonymousScanVersion;
+        delete legacyAnon.anonymousInboxVersion;
+        legacyAnon.comments.set('984', { id: '984', workId: '982', year: 2026, commenterName: null });
+        const migrationDb = await api.openScanDatabase(user);
+        await new Promise((resolve, reject) => {
+            const tx = migrationDb.transaction('state', 'readwrite');
+            tx.objectStore('state').put(legacyAnon, 'cache');
+            tx.oncomplete = resolve;
+            tx.onerror = () => reject(tx.error);
+        });
+        migrationDb.close();
+        await scan();
+        check((await state('cache')).anonymousInboxVersion === 1 &&
+            !(await state('cache')).comments.has('984') &&
+            (await state('cache')).readingArchive.size >= legacyAnon.readingArchive.size,
+            'legacy cache migration removes anonymous creator replies without losing dated reading archive');
+        const choose = mode => q('[data-anonymous-mode="' + mode + '"]').click();
+        const changeMode = () => q('#journey-anonymous-mode').click();
+        const creatorNow = () => api.stats()[2026].creator;
+        const content = () => q('#year-content').innerHTML;
+        check(q('#journey-anonymous-choice') && !Object.keys(api.stats()).length &&
+            !q('#export-journey').classList.contains('visible') && !content().includes('Book982'),
+            'prompt before any anonymous work or export');
+        const beforeChoice = calls.length;
+        choose('all');
+        check(creatorNow().works === 3 && creatorNow().words === 1300 && creatorNow().kudos === 35 &&
+            creatorNow().comments === 4 && creatorNow().commenters.SecretReader === 1 &&
+            creatorNow().kudosGivers.SecretGiver === 1 && creatorNow().relationships.SecretCP === 500,
+            'full anonymous statistics, deduplication, stats-only ID, no unrevealed work or creator reply');
+        changeMode();
+        check(q('#journey-anonymous-choice') && !content().includes('Book982'), 'switch removes previous report immediately');
+        choose('totals');
+        check(creatorNow().works === 1 && creatorNow().words === 100 && creatorNow().kudos === 35 &&
+            creatorNow().comments === 4 && creatorNow().topWorks.length === 1 &&
+            !creatorNow().commenters.SecretReader && !creatorNow().kudosGivers.SecretGiver &&
+            !creatorNow().relationships.SecretCP && !content().includes('Book982') && !content().includes('Book984') &&
+            !content().includes('/works/982'), 'totals only filters all detail and report DOM');
+        q('.year-tab[data-year="2026"]').click();
+        const privacyExport = api.beginExport(q('#export-journey'));
+        check(privacyExport && !/Book982|Book984|SecretReader|SecretGiver|SecretCP|StatsOnlyCP/.test(privacyExport.element.innerHTML),
+            'numbered report PNG source excludes anonymous work details');
+        privacyExport.finish();
+        q('.annual-report-tab')?.click();
+        q('#confirm-yes-btn')?.click();
+        const annualPrivacy = api.beginExport(q('#export-journey'));
+        check(annualPrivacy && !/Book982|Book984|SecretReader|SecretGiver|SecretCP|StatsOnlyCP/.test(annualPrivacy.element.innerHTML),
+            'annual report PNG source excludes anonymous work details');
+        annualPrivacy.finish();
+        changeMode();
+        choose('none');
+        check(creatorNow().works === 1 && creatorNow().kudos === 3 && creatorNow().comments === 1 &&
+            !content().includes('Book982') && calls.length === beforeChoice, 'exclude anonymous with no network requests on mode changes');
+        // A creator with only anonymous works still gets their totals in mode 2.
+        pages['works?page=1'] = '<ol class="work index group"></ol>';
+        pages['works/collected?page=1'] = collection(privateWork);
+        delete pages['stats?flat_view=true'];
+        pages['inbox?page=1'] = '<h2 class="heading">My Inbox (1 comment)</h2>' + comment(987, 982, 'Reader', '2 Jan 2026');
+        await scan(true);
+        changeMode();
+        choose('totals');
+        check(creatorNow().works === 0 && creatorNow().kudos === 12 && creatorNow().comments === 1 &&
+            creatorNow().aggregateOnlyActivity && q('.section-card.creator'), 'anonymous-only creator totals');
+        // Reveal the formerly anonymous work without changing its list signature.
+        pages['works?page=1'] = privateWork.replace('own anonymous work blurb', 'work blurb');
+        pages['works/collected?page=1'] = collection('');
+        pages['/works/982'] = pages['/works/982'].replace('<h3 class="byline heading">Anonymous</h3>', '');
+        await scan();
+        check(!q('#journey-anonymous-choice') && q('#journey-anonymous-mode').hidden &&
+            creatorNow().works === 1 && !(await state('cache')).works.get('982').anonymous,
+            'revealing works resets anonymous privacy selection');
+        // Changing a public work to anonymous must ask for a choice again.
+        pages['works?page=1'] = '<ol class="work index group"></ol>';
+        pages['works/collected?page=1'] = collection(privateWork);
+        await scan();
+        check(q('#journey-anonymous-choice') && !content().includes('Book982'), 'new anonymity detected without changing list stats');
+        choose('none');
+        check(!Object.values(api.stats()).some(year => year.creator.works || year.creator.kudos || year.creator.comments) &&
+            !q('.section-card.creator'), 'anonymous-only exclude mode preserves reader history without a creator report');
     } finally {
         indexedDB.deleteDatabase('ao3-journey-v1-' + user);
     }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Journey: Your AO3 Annual Report
 // @namespace    http://tampermonkey.net/
-// @version      1.0.18
+// @version      1.0.19
 // @author       No21_lqz
 // @description  Track your complete AO3 journey as both creator and reader. Now with local caching for faster subsequent scans!
 // @match        https://archiveofourown.org/*
@@ -64,6 +64,9 @@
     let allWorksDebug = []; // Store all works with their parsed dates for debugging
     let hasConfirmedAnnualReport = false; // Track if user has already seen confirmation
     let completedUser = null;
+    // The privacy choice is scoped to the current account and browser page.
+    let anonymousMode = null;
+    let currentSnapshot = null;
     let displayedAt = null;
     let carouselListeners = null;
 
@@ -168,7 +171,24 @@
             cursor: pointer;
         }
         #journey-notes:not(:empty) { margin: 4px 0; }
-        #journey-recheck[hidden] { display: none !important; }
+        #journey-recheck[hidden], #journey-anonymous-mode[hidden] { display: none !important; }
+        #journey-anonymous-mode {
+            background: none !important; border: 0 !important; box-shadow: none !important;
+            padding: 4px !important; color: ${THEME.accent} !important;
+            font-size: 12px !important; text-decoration: underline !important; cursor: pointer;
+        }
+        #journey-anonymous-choice {
+            max-width: 540px; margin: 20px auto; padding: 16px; text-align: left;
+            color: ${THEME.ink};
+        }
+        #journey-anonymous-choice button {
+            box-sizing: border-box; display: block; width: 100%; margin: 10px 0;
+            padding: 14px; text-align: left; white-space: normal; line-height: 1.5;
+            border: 1px solid ${THEME.accent}; border-radius: 8px;
+            background: #fff !important; color: #333 !important; cursor: pointer;
+        }
+        #journey-anonymous-choice button:focus-visible { outline: 3px solid ${THEME.accent}; }
+        #journey-anonymous-choice button strong { display: block; color: ${THEME.accent}; }
         #journey-sync-step:not(:empty)::before {
             content: ' · ';
         }
@@ -2499,18 +2519,66 @@
 
         const listings = new Map();
         await scanPages('works', 1, 5, readListings, item => listings.set(item.id, item));
+        // Collect fresh visibility information on every scan; an author may
+        // anonymize or reveal an existing work without changing its statistics.
+        const privateStats = await request('正在核对私人作品统计', 5,
+            profile + '/stats?flat_view=true', readStatsListings, true);
+        const collected = new Map();
+        let collectionPages = 1;
+        for (let page = 1; page <= collectionPages; page++) {
+            const result = await request('正在核对合集中的作品' + ' · ' + page, 5,
+                profile + '/works/collected?page=' + page, doc => {
+                    if (!/^Works in Challenges\/Collections$/i.test(
+                        doc.querySelector('#main h2.heading')?.textContent.trim() || '')) {
+                        throw new Error('Unexpected collected works page. Previous report kept.');
+                    }
+                    return parseListPage(doc, 'works', page, readListings);
+                }, true);
+            if (page === 1) collectionPages = result.total;
+            if (result.total !== collectionPages) throw new Error('Collected works changed while scanning.');
+            for (const item of result.items) {
+                if (collected.has(item.id)) throw new Error('Collected works changed while scanning.');
+                collected.set(item.id, item);
+            }
+        }
+        // The private statistics list establishes ownership. Collection blurbs
+        // establish anonymity, and IDs prevent double counting across sources.
+        for (const [id, item] of collected) {
+            const ordinary = listings.get(id);
+            if (ordinary) {
+                ordinary.anonymous = ordinary.anonymous || item.anonymous;
+                ordinary.unrevealed = ordinary.unrevealed || item.unrevealed;
+            }
+        }
+        for (const [id, stat] of privateStats) {
+            const ordinary = listings.get(id);
+            const collection = collected.get(id);
+            const item = ordinary || collection || {
+                id, signature: null,
+                fallback: { title: stat.title, workUrl: location.origin + '/works/' + id }
+            };
+            listings.set(id, { ...item,
+                anonymous: !!(ordinary?.anonymous || collection?.anonymous || !ordinary),
+                unrevealed: !!(ordinary?.unrevealed || collection?.unrevealed),
+                privateKudos: stat.kudos
+            });
+        }
         const works = new Map();
-        for (const { id, signature, fallback } of listings.values()) {
+        for (const { id, signature, fallback, anonymous, unrevealed, privateKudos } of listings.values()) {
+            if (unrevealed) continue;
+            const sameVisibility = work => work && !work.unrevealed && !!work.anonymous === !!anonymous;
+            const sameKudos = work => privateKudos == null || work?.kudos === privateKudos;
+            const withVisibility = work => ({ ...work, anonymous: !!(anonymous || work?.anonymous) });
             const old = cache?.works.get(id);
-            if (signature && old?.signature === signature) {
-                works.set(id, old);
+            if (signature && old?.signature === signature && sameVisibility(old) && sameKudos(old)) {
+                works.set(id, withVisibility(old));
                 continue;
             }
             const url = location.origin + '/works/' + id;
             const key = ['work', id];
             const saved = savedPages.get(JSON.stringify(key));
-            if (signature && saved?.signature === signature) {
-                works.set(id, saved);
+            if (signature && saved?.signature === signature && sameVisibility(saved) && sameKudos(saved)) {
+                works.set(id, withVisibility(saved));
                 continue;
             }
             const label = '正在扫描作品 · ' + (works.size + 1) + ' / ' + listings.size;
@@ -2530,14 +2598,34 @@
                 if (cached) issues.cachedWorks++;
                 else if (fallback?.pubYear) issues.listedWorks++;
                 else issues.skippedWorks++;
-                works.set(id, { ...(cached || fallback), signature: null, needsRefresh: true });
+                if (prior?.unrevealed) continue;
+                const partial = withVisibility(cached || fallback);
+                if (privateKudos != null) partial.kudos = privateKudos;
+                works.set(id, { ...partial, signature: null, needsRefresh: true });
                 continue;
             }
+            if (work.unrevealed) continue;
+            work = withVisibility(work);
+            // The private stats count is authoritative even when work-page
+            // markup omits the Kudos field.
+            if (privateKudos != null) work.kudos = privateKudos;
             work.signature = signature;
             await save(key, label, work);
             works.set(id, work);
         }
 
+        const hasAnonymous = Array.from(works.values()).some(work => work.anonymous);
+        if (hasAnonymous && savedCache?.anonymousInboxVersion !== 1 && !progress.anonymousInboxMigration) {
+            progress.anonymousInboxMigration = true;
+            progress.rebuildInbox = true;
+            await persist((state, pages) => {
+                pages.delete(IDBKeyRange.bound(['inbox', 1], ['inbox', Number.MAX_SAFE_INTEGER]));
+                state.put(progress, 'progress');
+            });
+            for (const key of savedPages.keys()) {
+                if (JSON.parse(key)[0] === 'inbox') savedPages.delete(key);
+            }
+        }
         const compatible = cache?.format === SCAN_FORMAT;
         // Older snapshots may have counted duplicate inbox rows as complete.
         const completeInbox = compatible && cache.inboxComplete && cache.inboxTotal != null &&
@@ -2569,7 +2657,7 @@
                 issues.cachedComments = issues.skippedComments = 0;
                 const reuse = completeInbox && !progress.rebuildInbox;
                 inbox = feedMerger(reuse ? cache.comments : null);
-                await scanPages('inbox', 20, 45, doc => readComments(doc, username, savedCache?.comments),
+                await scanPages('inbox', 20, 45, doc => readComments(doc, username, progress.anonymousInboxMigration ? null : savedCache?.comments),
                     inbox.add, reuse ? inbox.reuseTail : null);
             });
         }
@@ -2602,6 +2690,9 @@
             ? savedCache.readings : history.items;
         const snapshot = {
             format: SCAN_FORMAT,
+            anonymousScanVersion: 1,
+            anonymousInboxVersion: !savedCache || savedCache.anonymousInboxVersion === 1 ||
+                progress.anonymousInboxMigration || !completeInbox ? 1 : 0,
             year: currentYear(),
             savedAt: Date.now(),
             pageCounts,
@@ -2661,6 +2752,32 @@
         return result;
     }
 
+    // Private Statistics includes the account's posted works even when AO3 hides
+    // their authorship on the public works list. Never search other users' works.
+    function readStatsListings(doc) {
+        const main = doc.querySelector('#main');
+        const heading = main.querySelector('h2.heading')?.textContent.trim();
+        const index = main.querySelector('ul.statistics.index.group');
+        if (/^Statistics$/i.test(heading || '') && !index &&
+            /You currently have no works posted to the Archive/i.test(main.textContent)) return new Map();
+        if (!/^Statistics$/i.test(heading || '') || !index ||
+            !/^All Years$/i.test(main.querySelector('ol.year.actions .current')?.textContent.trim() || '') ||
+            main.querySelector('.error')) {
+            throw new Error('Unexpected private Statistics page. Previous report kept.');
+        }
+        const items = new Map();
+        for (const row of index.querySelectorAll('li.fandom > ul.index > li')) {
+            const link = row.querySelector('dt > a[href*="/works/"]');
+            const id = link?.getAttribute('href').match(/\/works\/(\d+)/)?.[1];
+            if (!id) throw new Error('Unexpected work in private Statistics.');
+            const value = row.querySelector('dl.stats dd.kudos')?.textContent.trim().replace(/,/g, '');
+            items.set(id, { id, title: link.textContent.trim(),
+                kudos: /^\d+$/.test(value || '') ? Number(value) : null });
+        }
+        if (!items.size) throw new Error('Unexpected private Statistics layout.');
+        return items;
+    }
+
     function readListings(doc) {
         const listings = [];
         for (const item of doc.querySelectorAll('li.work.blurb')) {
@@ -2679,7 +2796,9 @@
             const detail = item.querySelector('dd.published') && item.querySelector('dd.words')
                 ? readWork(item, workUrl) : null;
             const fallback = { ...detail, workUrl, title: link.textContent.trim() };
-            listings.push({ id, signature, fallback });
+            listings.push({ id, signature, fallback,
+                anonymous: item.classList.contains('anonymous'),
+                unrevealed: item.classList.contains('mystery') });
         }
         return listings;
     }
@@ -2698,6 +2817,10 @@
         const pubYear = extractYear(pubDateStr);
         const statusYear = extractYear(statusDateStr) || pubYear;
 
+        const unrevealed = !!doc.querySelector('.work.mystery') ||
+            Array.from(doc.querySelectorAll('p.notice')).some(node =>
+                /will be revealed soon|has not been revealed/i.test(node.textContent));
+        if (unrevealed) return { unrevealed: true };
         if (!pubYear) return null;
 
         // Get work title
@@ -2763,7 +2886,10 @@
         return {
             title, workUrl, pubDateStr, statusDateStr, pubYear, statusYear,
             words, kudos, comments, hits, fandoms, relationships, freeformTags,
-            kudosGivers: [...new Set(kudosGivers)]
+            kudosGivers: [...new Set(kudosGivers)],
+            anonymous: /^Anonymous(?:\s|$)/i.test(doc.querySelector('h3.byline')?.textContent.trim() || '') &&
+                !doc.querySelector('h3.byline a[rel="author"]'),
+            unrevealed
         };
     }
 
@@ -2772,7 +2898,7 @@
         return Math.round(total * after / duration) - Math.round(total * before / duration);
     }
 
-    function addCreatorWork(work) {
+    function addCreatorWork(work, aggregateOnly = false) {
         const {
             title, workUrl, pubDateStr, statusDateStr, pubYear, statusYear,
             words, kudos, comments, hits, fandoms, relationships, freeformTags, kudosGivers
@@ -2787,7 +2913,7 @@
         debugLog('   Days per year:', daysPerYear, '| Total:', totalDays, 'days');
 
         // Only store debug info when debugging is enabled
-        if (CONFIG.DEBUG_MODE) {
+        if (CONFIG.DEBUG_MODE && !aggregateOnly) {
             allWorksDebug.push({
                 title,
                 url: workUrl,
@@ -2815,6 +2941,11 @@
             const allocatedKudos = annualShare(kudos, elapsed, elapsed + days, totalDays);
             const allocatedHits = annualShare(hits, elapsed, elapsed + days, totalDays);
             elapsed += days;
+            if (aggregateOnly) {
+                c.kudos += allocatedKudos;
+                c.aggregateOnlyActivity = true;
+                continue;
+            }
             if (year === pubYear) c.published++;
             c.works++;
             c.words += allocatedWords;
@@ -2895,7 +3026,9 @@
             if (!workId) continue; // Admin posts, tags and deleted works.
             const author = heading.querySelector('a[href*="/users/"]');
             const login = author?.getAttribute('href').match(/\/users\/([^/?#]+)/)?.[1];
-            if (login?.toLowerCase() === myUsername.toLowerCase()) continue;
+            if (login?.toLowerCase() === myUsername.toLowerCase() ||
+                item.querySelector('.anonymous.icon, .icon .anonymous') ||
+                (!author && /^Anonymous Creator\b/i.test(heading.textContent.trim()))) continue;
             const year = commentYear(item.querySelector('.posted.datetime, .datetime, time[datetime]'));
             const id = inboxRowId(item);
             if (!year || !id) {
@@ -2995,7 +3128,62 @@
         notes.textContent = parts.join(' · ');
     }
 
+    function showAnonymousChoice(snapshot, username) {
+        carouselListeners?.abort();
+        yearlyStats = {};
+        allWorksDebug = [];
+        if (CONFIG.DEBUG_MODE) {
+            window.ao3JourneyData = yearlyStats;
+            window.ao3WorksDebug = allWorksDebug;
+        }
+        completedUser = username;
+        displayedAt = snapshot.savedAt;
+        const wrapper = document.getElementById('journey-wrapper');
+        wrapper.classList.remove('annual-report-active', 'year-selected');
+        document.getElementById('journey-header').classList.remove('hidden');
+        document.getElementById('year-tabs').textContent = '';
+        document.getElementById('annual-report-banner').textContent = '';
+        document.getElementById('journey-anonymous-mode').hidden = true;
+        document.getElementById('export-journey').classList.remove('visible');
+        document.getElementById('refresh-journey').classList.add('visible');
+        document.getElementById('progress-view').style.display = 'none';
+        document.getElementById('results-view').style.display = 'block';
+        const content = document.getElementById('year-content');
+        content.innerHTML = `
+            <section id="journey-anonymous-choice" aria-labelledby="journey-anonymous-title">
+                <h3 id="journey-anonymous-title">匿名作品显示设置</h3>
+                <p>检测到你的账号有匿名作品。请选择此次报告的统计范围，页面与导出图片将使用同一设置。</p>
+                <button type="button" data-anonymous-mode="all"><strong>显示匿名作品</strong>与公开作品一起计入全部创作统计，包括标题和排名。</button>
+                <button type="button" data-anonymous-mode="totals"><strong>仅计入赞评总数</strong>不展示作品信息，也不计入作品数、字数、浏览量、标签或任何排名。</button>
+                <button type="button" data-anonymous-mode="none"><strong>完全不显示</strong>不计入任何创作数据，包括赞数和评论数。</button>
+            </section>`;
+        content.querySelectorAll('[data-anonymous-mode]').forEach(button => {
+            button.addEventListener('click', () => {
+                if (getLoggedInUsername() !== username || currentSnapshot !== snapshot) return;
+                anonymousMode = button.dataset.anonymousMode;
+                displaySnapshot(snapshot, username);
+            });
+        });
+        document.getElementById('journey-overlay').scrollTop = 0;
+        showNotes(snapshot);
+    }
+
     function displaySnapshot(snapshot, username) {
+        if (completedUser !== username) anonymousMode = null;
+        currentSnapshot = snapshot;
+        const hasAnonymous = Array.from(snapshot.works.values()).some(work => work.anonymous);
+        if (!hasAnonymous) anonymousMode = null;
+        if (hasAnonymous && !anonymousMode) {
+            showAnonymousChoice(snapshot, username);
+            return;
+        }
+        const toggle = document.getElementById('journey-anonymous-mode');
+        toggle.hidden = !hasAnonymous;
+        toggle.onclick = () => {
+            if (getLoggedInUsername() !== username || document.getElementById('export-journey').disabled) return;
+            anonymousMode = null;
+            displaySnapshot(currentSnapshot, username);
+        };
         const wrapper = document.getElementById('journey-wrapper');
         const overlay = document.getElementById('journey-overlay');
         const selected = wrapper.querySelector('.year-tab.active')?.dataset.year;
@@ -3005,15 +3193,19 @@
         yearlyStats = {};
         allWorksDebug = [];
         for (const work of snapshot.works.values()) {
-            if (work.pubYear) addCreatorWork(work);
+            if (work.pubYear && (!work.anonymous || anonymousMode !== 'none')) {
+                addCreatorWork(work, work.anonymous && anonymousMode === 'totals');
+            }
         }
         if (snapshot.works.size) {
             for (const { workId, year, commenterName } of snapshot.comments.values()) {
-                if (!snapshot.works.has(workId)) continue;
+                const work = snapshot.works.get(workId);
+                if (!work || (work.anonymous && anonymousMode === 'none')) continue;
                 initYear(year);
                 const creator = yearlyStats[year].creator;
                 creator.comments++;
-                if (commenterName) addToCounter(creator.commenters, commenterName);
+                if (work.anonymous && anonymousMode === 'totals') creator.aggregateOnlyActivity = true;
+                else if (commenterName) addToCounter(creator.commenters, commenterName);
             }
         }
         if (!snapshot.historyDisabled) {
@@ -3076,6 +3268,9 @@
                 window.ao3WorksDebug = allWorksDebug;
             }
             completedUser = null;
+            currentSnapshot = null;
+            anonymousMode = null;
+            document.getElementById('journey-anonymous-mode').hidden = true;
             hasConfirmedAnnualReport = false;
             status.textContent = '';
             document.getElementById('journey-header').classList.remove('hidden');
@@ -3111,7 +3306,7 @@
             db = await openScanDatabase(username);
             const revision = (await readState(db, 'revision')) || 0;
             const cache = await readState(db, 'cache');
-            if (cache?.format === SCAN_FORMAT && (!completedUser || cache.savedAt !== displayedAt)) {
+            if (cache?.format === SCAN_FORMAT && cache.anonymousScanVersion === 1 && (!completedUser || cache.savedAt !== displayedAt)) {
                 await waitForExport(exportBtn);
                 assertAccount(username);
                 displaySnapshot(cache, username);
@@ -3264,7 +3459,7 @@
         const yearsOnAO3 = year - firstYear + 1; // Q
         
         // Creator stats
-        const hasCreatorData = c && (c.works > 0 || c.comments > 0);
+        const hasCreatorData = c && (c.works > 0 || c.comments > 0 || c.aggregateOnlyActivity);
         let A = '—', B = 0, C = 0, D = '0.0', E = 0, F = 0, G = '—', I = 0;
         let R = 0, S = 0, T = '0.0'; // R = works for top relationship, S = words for it, T = books equivalent
         
@@ -3353,12 +3548,12 @@
                 </div>
                 ` : ''}
 
-                ${(E > 0 || F > 0) ? `
+                ${(E > 0 || F > 0 || c.aggregateOnlyActivity) ? `
                 ${c.works ? '<div class="report-divider"></div>' : ''}
                 <div class="report-text">
                     <span class="report-emoji">❤️</span>
-                    ${E ? `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个Kudos</span>。` : ''}
-                    ${F ? `收件箱里有 <span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> 条</span>读者留言。` : ''}
+                    ${(E || c.aggregateOnlyActivity) ? `你收到了 <span class="nowrap"><span class="report-number">${E.toLocaleString()}</span> 个Kudos</span>。` : ''}
+                    ${(F || c.aggregateOnlyActivity) ? `收件箱里有 <span class="nowrap"><span class="report-number">${F.toLocaleString()}</span> 条</span>读者留言。` : ''}
                 </div>
                 ` : ''}
 
@@ -3713,7 +3908,7 @@
                 .sort((a, b) => b.visits - a.visits)
                 .slice(0, 5);
             
-            const hasCreatorData = c.works > 0 || c.comments > 0;
+            const hasCreatorData = c.works > 0 || c.comments > 0 || c.aggregateOnlyActivity;
             const hasReaderData = r.fics > 0;
             
             return `
@@ -4762,7 +4957,7 @@
                         <button id="export-journey">📷 导出</button>
                         <button id="close-journey">✕ 关闭</button>
                     </div>
-                    <div><span id="journey-sync" role="status"></span><span id="journey-sync-step"></span> <button type="button" id="journey-recheck" hidden>完整核对</button></div>
+                    <div><span id="journey-sync" role="status"></span><span id="journey-sync-step"></span> <button type="button" id="journey-recheck" hidden>完整核对</button> <button type="button" id="journey-anonymous-mode" hidden>匿名作品设置</button></div>
                     <div id="journey-notes" role="status"></div>
                     <div id="annual-report-banner"></div>
                     <div id="year-tabs"></div>

@@ -66,6 +66,7 @@ Enjoyed AO3 Journey? Treat me to a coffee and fuel more updates! ☕✨
 - Responsive design for desktop, tablet, and mobile
 - Gradient backgrounds and smooth animations
 - 2026 annual report on pale cream with AO3 red and fine gold borders, both on screen and in PNG exports
+- 1.0.19: Anonymous works in creator reports. Before generating a report, authors with anonymous works choose whether to show all details, include only their Kudos and received-comment totals, or exclude them entirely. This also applies to PNG exports. Change the privacy option without rescanning. / 支持匿名作品统计：生成报告前可选择「显示」「仅计入赞评总数」「完全不显示」，页面和导出图片采用同一设置，切换无需重扫。
 - 1.0.18: Preserve full-width CJK punctuation spacing in reports and PNG exports, including titles starting with 【 or 《. / 修复作品标题中的中文括号在报告图片中重叠的问题。
 
 ### 💾 Smart Caching
